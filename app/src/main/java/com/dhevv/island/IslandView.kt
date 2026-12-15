@@ -355,8 +355,23 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
 
     private fun retarget() {
         val c = if (mode == Mode.COMPACT) cmpC else (expPending ?: expC)
-        wS.target = targetW(mode, c)
-        hS.target = targetH(mode, c)
+        val tw = targetW(mode, c)
+        val th = targetH(mode, c)
+        // Menutup: spring lebih lembut (damping ratio ~0.9) supaya island "mengendap" pelan ke
+        // ukuran kecil tanpa memantul, dan isinya memudar sambil ikut mengecil bersama bentuknya.
+        // Membuka: tetap gesit dengan overshoot tipis.
+        val closing = th < hS.value - 1f || (th <= hS.value + 1f && tw < wS.value - 1f)
+        if (closing) {
+            wS.stiffness = 190f; wS.damping = 25f
+            hS.stiffness = 190f; hS.damping = 25f
+            eS.stiffness = 240f; eS.damping = 31f
+        } else {
+            wS.stiffness = 300f; wS.damping = 27f
+            hS.stiffness = 300f; hS.damping = 27f
+            eS.stiffness = 900f; eS.damping = 60f
+        }
+        wS.target = tw
+        hS.target = th
         eS.target = if (mode == Mode.EXPANDED) 1f else 0f
         cS.target = if (mode == Mode.COMPACT) 1f else 0f
         vS.target = if (mode == Mode.IDLE && !showIdle) 0f else 1f
@@ -572,7 +587,8 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
      * dan ikut membesar/mengecil bersama spring island.
      */
     private fun drawHalo(canvas: Canvas, left: Float, w: Float, h: Float, r: Float, vis: Float) {
-        val strength = shadow * vis * (eS.value.coerceIn(0f, 1f) + 0.35f * cS.value.coerceIn(0f, 1f)).coerceAtMost(1f)
+        val grow = ((h - compactH) / dp(60f)).coerceIn(0f, 1f)
+        val strength = shadow * vis * max(grow, 0.35f * cS.value.coerceIn(0f, 1f))
         if (strength < 0.01f) return
         setA(haloPaint, Color.BLACK, 0.11f * strength)
         val step = dp(3f)

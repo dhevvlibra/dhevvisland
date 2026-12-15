@@ -59,6 +59,7 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
     }
     private val mediaExpire = Runnable { removeLive(MEDIA_ID) }
     private val dropRefresh = Runnable { setHighRefresh(false) }
+    private val unblur = Runnable { setBlur(false) }
 
     private val displayListener = object : DisplayManager.DisplayListener {
         override fun onDisplayAdded(displayId: Int) {}
@@ -262,7 +263,8 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
     private fun present(mode: Mode, c: IslandContent?) {
         if (!attached) return
         updateTouch(mode, c)
-        setBlur(mode == Mode.EXPANDED)
+        handler.removeCallbacks(unblur)
+        if (mode == Mode.EXPANDED) setBlur(true) else if (blurOn) handler.postDelayed(unblur, 180L)
 
         if (mode == Mode.EXPANDED && !big) {
             // Mode cadangan: besarkan window dulu, animasi mulai SETELAH window selesai berubah ukuran.
