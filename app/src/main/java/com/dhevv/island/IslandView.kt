@@ -11,6 +11,7 @@ import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
+import android.os.SystemClock
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
@@ -20,6 +21,7 @@ import android.view.Choreographer
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -27,8 +29,6 @@ import kotlin.math.sin
 
 enum class Mode { IDLE, COMPACT, EXPANDED }
 
-private val GREEN = Color.argb(255, 48, 209, 88)
-private val GRAY = Color.argb(255, 180, 180, 188)
 private val STROKE = Color.argb(48, 255, 255, 255)
 private val PLACEHOLDER = Color.argb(255, 58, 58, 68)
 
@@ -38,14 +38,13 @@ private val PLACEHOLDER = Color.argb(255, 58, 58, 68)
  * Semua gerakan digerakkan spring fisika di Choreographer: satu langkah per vsync layar,
  * jadi animasinya jalan di refresh rate layar (60/90/120 Hz), bukan pakai timer.
  *
- * Supaya tiap frame tetap ringan (target < 2 ms):
- *  - tidak ada clipPath per frame (pakai clipRect yang murah)
- *  - ikon aplikasi dirender sekali ke bitmap, tiap frame cuma drawBitmap
- *  - teks di-layout sekali saat konten berganti
- *  - tidak ada alokasi objek di onDraw
+ * Lebar saat terbuka = persen dari lebar layar (beda untuk potret & lanskap), dan ikut
+ * berubah halus saat tablet diputar.
  *
- * Konten compact dan expanded punya lapisan sendiri, dan konten expanded ikut "membesar"
- * bersama bentuk island (skala 0.88 -> 1, turun sedikit, fade masuk di paruh kedua gerakan).
+ * Supaya tiap frame tetap ringan:
+ *  - tidak ada clipPath per frame (pakai clipRect yang murah)
+ *  - ikon dirender sekali ke bitmap, tiap frame cuma drawBitmap
+ *  - teks & label tombol di-layout sekali saat konten berganti
  */
 class IslandView(context: Context, private val cb: Callbacks) : View(context) {
 
@@ -53,6 +52,7 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
         fun onIslandTap()
         fun onIslandSwipeUp()
         fun onIslandInteract()
+        fun onIslandActionRun()
         fun onIslandAnimStart()
         fun onIslandSettled()
         fun onIslandStats(fps: Float, worstMs: Float)
@@ -62,35 +62,38 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
         private set
 
     // ---------- konten ----------
-    private var expC: IslandContent? = null       // lapisan expanded
-    private var expPending: IslandContent? = null // menunggu crossfade
-    private var cmpC: IslandContent? = null       // lapisan compact
+    private var expC: IslandContent? = null
+    private var expPending: IslandContent? = null
+    private var cmpC: IslandContent? = null
     private var initialized = false
     private var phase = 0f
 
     // ---------- dimensi (px) ----------
+    private var screenW = 0f
+    private var screenH = 0f
     private var pillW = 0f
     private var pillH = 0f
-    private var compactW = 0f
     private var compactH = 0f
     private var expW = 0f
     private var showIdle = true
 
-    val smallW: Int get() = (compactW + dp(24f)).toInt()
+    val smallW: Int get() = (pillW + dp(156f) + dp(24f)).toInt()
     val smallH: Int get() = (compactH + dp(14f)).toInt()
-    val bigW: Int get() = (expW + dp(40f)).toInt()
+    val bigW: Int
+        get() {
+            val w = expW + dp(40f)
+            return (if (screenW > 0f) min(w, screenW) else w).toInt()
+        }
     val bigH: Int get() = (dp(MAX_EXP_H) + dp(24f)).toInt()
 
     // ---------- spring ----------
-    // bentuk: damping ratio ~0.78 -> sedikit overshoot, kesan "kenyal" tapi tidak goyang lama
     private val wS = Spring(0f, 300f, 27f, 0.05f)
     private val hS = Spring(0f, 300f, 27f, 0.05f)
-    // visibilitas lapisan (critically damped, cepat, tanpa overshoot)
     private val eS = Spring(0f, 900f, 60f, 0.002f)
     private val cS = Spring(0f, 900f, 60f, 0.002f)
-    private val aS = Spring(1f, 700f, 53f, 0.002f)   // crossfade saat isi expanded berganti
-    private val vS = Spring(1f, 500f, 45f, 0.002f)   // tampil/hilang seluruh island (pill idle off)
-    private val pS = Spring(1f, 600f, 30f, 0.0005f)  // skala saat ditekan
+    private val aS = Spring(1f, 700f, 53f, 0.002f)
+    private val vS = Spring(1f, 500f, 45f, 0.002f)
+    private val pS = Spring(1f, 600f, 30f, 0.0005f)
 
     // ---------- gambar ----------
     private val bg = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -99,6 +102,11 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
         strokeWidth = dp(0.75f)
     }
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = dp(2.5f)
+        strokeCap = Paint.Cap.ROUND
+    }
     private val bmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
@@ -106,25 +114,54 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
     }
     private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = GRAY
+        color = C_GRAY
         textSize = sp(13f)
     }
-    private val percentPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = GREEN
+    private val sidePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         textSize = sp(14f)
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         textAlign = Paint.Align.RIGHT
     }
+    private val bigPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        textSize = sp(24f)
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        textAlign = Paint.Align.RIGHT
+    }
+    private val smallPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        textSize = sp(11f)
+    }
+    private val actionPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        textSize = sp(13f)
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        textAlign = Paint.Align.CENTER
+    }
+    private val glyphPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        textAlign = Paint.Align.CENTER
+    }
+
     private val islandRect = RectF()
     private val touchRect = RectF()
     private val rect2 = RectF()
+    private val arcRect = RectF()
     private val ctrl = Path()
     private val bolt = Path()
     private val prevHit = RectF()
     private val playHit = RectF()
     private val nextHit = RectF()
+    private val seekHit = RectF()
+    private val actionHits = Array(3) { RectF() }
+    private var actionCount = 0
+    private var actionLabels: List<String> = emptyList()
     private var titleLayout: StaticLayout? = null
     private var textLayout: StaticLayout? = null
+
+    // cache teks waktu (supaya tidak bikin String baru tiap frame)
+    private var chronoS = Long.MIN_VALUE
+    private var chronoStr = ""
+    private var posS = Long.MIN_VALUE
+    private var posStr = ""
+    private var remS = Long.MIN_VALUE
+    private var remStr = ""
 
     // ---------- touch ----------
     private val slop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
@@ -142,6 +179,11 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
     private var statFrames = 0
     private var statTime = 0f
     private var statWorst = 0f
+
+    private val secTick = Runnable {
+        invalidate()
+        scheduleSec()
+    }
 
     private val frameCb = object : Choreographer.FrameCallback {
         override fun doFrame(frameTimeNanos: Long) {
@@ -182,6 +224,7 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
                 Choreographer.getInstance().postFrameCallback(this)
             } else {
                 lastNanos = 0L
+                scheduleSec()
             }
         }
     }
@@ -194,15 +237,27 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
     //  API
     // =====================================================================================
 
+    /** Ukuran layar penuh saat ini (berubah saat tablet diputar). */
+    fun setScreen(w: Float, h: Float) {
+        screenW = w
+        screenH = h
+        applyPrefs()
+    }
+
     fun applyPrefs() {
         val c = context
         pillW = dp(Prefs.int(c, Prefs.PILL_W).toFloat())
         pillH = dp(Prefs.int(c, Prefs.PILL_H).toFloat())
         showIdle = Prefs.bool(c, Prefs.SHOW_IDLE, true)
-        compactW = pillW + dp(110f)
         compactH = max(pillH + dp(6f), dp(36f))
-        val screenW = resources.displayMetrics.widthPixels.toFloat()
-        expW = min(dp(380f), screenW - dp(32f))
+
+        val sw = if (screenW > 0f) screenW else resources.displayMetrics.widthPixels.toFloat()
+        val sh = if (screenH > 0f) screenH else resources.displayMetrics.heightPixels.toFloat()
+        val landscape = sw > sh
+        val pct = Prefs.int(c, if (landscape) Prefs.EXP_LAND else Prefs.EXP_PORT) / 100f
+        val maxW = sw - dp(24f)
+        expW = (sw * pct).coerceIn(min(dp(340f), maxW), maxW)
+
         expC?.let { buildLayouts(it) }
         retarget()
         if (!initialized) {
@@ -215,9 +270,9 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
 
     fun idleVisible() = showIdle
 
-    fun targetW(m: Mode): Float = when (m) {
+    fun targetW(m: Mode, c: IslandContent?): Float = when (m) {
         Mode.IDLE -> if (showIdle) pillW else pillW * 0.8f
-        Mode.COMPACT -> compactW
+        Mode.COMPACT -> compactWFor(c)
         Mode.EXPANDED -> expW
     }
 
@@ -227,7 +282,6 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
         Mode.EXPANDED -> expHFor(c)
     }
 
-    /** Tampilkan [c] dalam mode [newMode]. */
     fun show(newMode: Mode, c: IslandContent?) {
         mode = newMode
         if (c != null) {
@@ -241,6 +295,7 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
             }
         }
         retarget()
+        scheduleSec()
     }
 
     private fun setExpanded(c: IslandContent) {
@@ -254,7 +309,6 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
             aS.target = 1f
             if (cur == null || hidden) aS.snap(1f)
         } else {
-            // isi baru saat sedang terbuka: crossfade + "denyut" kecil seperti iOS
             expPending = c
             aS.target = 0f
             wS.velocity += dp(200f)
@@ -263,20 +317,43 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
     }
 
     // =====================================================================================
-    //  Animasi
+    //  Ukuran per jenis konten
     // =====================================================================================
 
-    private fun expHFor(c: IslandContent?): Float = dp(
+    private fun isChrono(k: Kind) = k == Kind.TIMER || k == Kind.CALL
+
+    private fun compactWFor(c: IslandContent?): Float =
+        pillW + dp(if (c != null && isChrono(c.kind)) 156f else 110f)
+
+    private fun baseHFor(c: IslandContent?): Float = dp(
         when (c?.kind) {
-            Kind.MEDIA -> 136f
-            Kind.CHARGING -> 76f
-            else -> 92f
+            Kind.MEDIA -> 156f
+            Kind.NOTIFICATION, null -> 92f
+            Kind.PROGRESS -> 96f
+            else -> 76f
         }
     )
 
+    private fun hasActionRow(c: IslandContent?) = c != null && c.kind != Kind.MEDIA && c.actions.isNotEmpty()
+
+    private fun expHFor(c: IslandContent?): Float = baseHFor(c) + if (hasActionRow(c)) dp(46f) else 0f
+
+    private fun iconSize(k: Kind) = dp(
+        when (k) {
+            Kind.MEDIA -> 52f
+            Kind.NOTIFICATION -> 44f
+            else -> 40f
+        }
+    )
+
+    // =====================================================================================
+    //  Animasi
+    // =====================================================================================
+
     private fun retarget() {
-        wS.target = targetW(mode)
-        hS.target = targetH(mode, expPending ?: expC)
+        val c = if (mode == Mode.COMPACT) cmpC else (expPending ?: expC)
+        wS.target = targetW(mode, c)
+        hS.target = targetH(mode, c)
         eS.target = if (mode == Mode.EXPANDED) 1f else 0f
         cS.target = if (mode == Mode.COMPACT) 1f else 0f
         vS.target = if (mode == Mode.IDLE && !showIdle) 0f else 1f
@@ -292,7 +369,7 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
     }
 
     private fun kick() {
-        if (inFrame) return // doFrame akan menjadwalkan frame berikutnya sendiri
+        if (inFrame) return
         if (!scheduled && isAttachedToWindow) {
             scheduled = true
             lastNanos = 0L
@@ -308,8 +385,32 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
 
     private fun busy(): Boolean {
         if (!springsSettled()) return true
-        val c = cmpC
-        return c != null && c.kind == Kind.MEDIA && c.playing && mode == Mode.COMPACT
+        if (mode == Mode.COMPACT) {
+            val c = cmpC
+            if (c != null && c.kind == Kind.MEDIA && c.playing) return true
+        }
+        if (mode == Mode.EXPANDED) {
+            val c = expC
+            if (c != null && c.kind == Kind.MEDIA && c.playing && c.mediaDur > 0) return true
+        }
+        return false
+    }
+
+    private fun needSec(): Boolean {
+        val c = when (mode) {
+            Mode.COMPACT -> cmpC
+            Mode.EXPANDED -> expC
+            Mode.IDLE -> null
+        }
+        return c != null && isChrono(c.kind) && c.chronoBase > 0L
+    }
+
+    /** Timer & panggilan cukup digambar ulang tiap pergantian detik, bukan tiap frame. */
+    private fun scheduleSec() {
+        removeCallbacks(secTick)
+        if (!isAttachedToWindow || !needSec()) return
+        val delay = 1000L - (System.currentTimeMillis() % 1000L) + 8L
+        postDelayed(secTick, delay)
     }
 
     private fun tick(dt: Float) {
@@ -330,7 +431,6 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
             buildLayouts(p)
             aS.target = 1f
         }
-        // lepas konten yang sudah tidak terlihat
         if (mode != Mode.EXPANDED && expPending == null && eS.isSettled) expC = null
         if (mode != Mode.COMPACT && cS.isSettled) cmpC = null
     }
@@ -342,6 +442,7 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
 
     override fun onDetachedFromWindow() {
         Choreographer.getInstance().removeFrameCallback(frameCb)
+        removeCallbacks(secTick)
         scheduled = false
         super.onDetachedFromWindow()
     }
@@ -350,17 +451,21 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
     //  Persiapan konten (sekali per konten, bukan per frame)
     // =====================================================================================
 
-    private fun iconSize(k: Kind) = dp(if (k == Kind.MEDIA) 52f else 40f)
-
     private fun prepare(c: IslandContent) {
         if (c.prepared) return
         c.prepared = true
-        val d = c.icon ?: return
-        c.iconSmall = roundIcon(d, dp(22f).toInt())
-        c.iconBig = roundIcon(d, iconSize(c.kind).toInt())
+        val d = c.icon
+        if (d != null) {
+            // foto profil (ada badge aplikasi) dibuat bulat penuh, ikon aplikasi rounded-square
+            val frac = if (c.badge != null) 0.5f else 0.26f
+            c.iconSmall = roundIcon(d, dp(22f).toInt(), frac)
+            c.iconBig = roundIcon(d, iconSize(c.kind).toInt(), frac)
+        }
+        val b = c.badge
+        if (b != null) c.badgeBmp = roundIcon(b, dp(18f).toInt(), 0.26f)
     }
 
-    private fun roundIcon(d: Drawable, size: Int): Bitmap? = try {
+    private fun roundIcon(d: Drawable, size: Int, radiusFrac: Float): Bitmap? = try {
         val s = max(size, 1)
         val src = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888)
         d.setBounds(0, 0, s, s)
@@ -368,7 +473,7 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
         val out = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888)
         val p = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         p.shader = BitmapShader(src, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
-        val rr = s * 0.26f
+        val rr = s * radiusFrac
         Canvas(out).drawRoundRect(0f, 0f, s.toFloat(), s.toFloat(), rr, rr, p)
         out
     } catch (_: Exception) {
@@ -384,10 +489,24 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
 
     private fun buildLayouts(c: IslandContent) {
         val pad = dp(16f)
-        val extra = if (c.kind == Kind.CHARGING) dp(96f) else 0f
+        val extra = when (c.kind) {
+            Kind.CHARGING, Kind.BATTERY -> dp(96f)
+            Kind.TIMER, Kind.CALL -> if (c.chronoBase > 0L) dp(124f) else 0f
+            else -> 0f
+        }
         val wText = (expW - pad * 2 - iconSize(c.kind) - dp(12f) - extra).toInt()
         titleLayout = makeLayout(c.title, titlePaint, wText, 1)
         textLayout = makeLayout(c.text, textPaint, wText, if (c.kind == Kind.NOTIFICATION) 2 else 1)
+
+        val n = min(c.actions.size, 3)
+        actionLabels = if (n == 0) {
+            emptyList()
+        } else {
+            val bw = (expW - pad * 2 - dp(8f) * (n - 1)) / n
+            c.actions.take(n).map {
+                TextUtils.ellipsize(it.label, actionPaint, bw - dp(16f), TextUtils.TruncateAt.END).toString()
+            }
+        }
     }
 
     // =====================================================================================
@@ -414,11 +533,12 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
         setA(stroke, STROKE, vis)
         canvas.drawRoundRect(islandRect, r, r, bg)
         canvas.drawRoundRect(islandRect, r, r, stroke)
-        canvas.clipRect(islandRect) // scissor, murah (beda dengan clipPath)
+        canvas.clipRect(islandRect)
 
         val cc = cmpC
         if (cc != null) {
-            val gate = smooth(compactW * 0.62f, compactW * 0.96f, w)
+            val cw = compactWFor(cc)
+            val gate = smooth(cw * 0.62f, cw * 0.96f, w)
             val a = cS.value.coerceIn(0f, 1f) * gate * vis
             if (a > 0.01f) drawCompact(canvas, cc, left, w, h, a)
         }
@@ -426,12 +546,11 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
         val ec = expC
         if (ec != null) {
             val eh = expHFor(ec)
-            val pe = (h - compactH) / max(eh - compactH, 1f) // progres bentuk 0..1
+            val pe = (h - compactH) / max(eh - compactH, 1f)
             val a = eS.value.coerceIn(0f, 1f) * smooth(0.55f, 0.97f, pe) *
                 aS.value.coerceIn(0f, 1f) * vis
             if (a > 0.01f) {
                 val pc = pe.coerceIn(0f, 1.05f)
-                // skala 0.88 -> 1, tapi tidak pernah lebih lebar dari island saat itu (tidak ada yang "nongol")
                 val s = min(0.88f + 0.12f * pc, (w - dp(6f)) / expW).coerceAtLeast(0.6f)
                 canvas.save()
                 canvas.translate(0f, -dp(6f) * (1f - min(pc, 1f)))
@@ -446,21 +565,21 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
     private fun drawCompact(canvas: Canvas, c: IslandContent, left: Float, w: Float, h: Float, a: Float) {
         val cy = min(h, compactH) / 2f
         val base = dp(22f)
-        val sz = base * (0.78f + 0.22f * a) // ikon sedikit "pop" saat muncul
+        val sz = base * (0.78f + 0.22f * a)
         drawIcon(canvas, c, false, left + dp(12f) + (base - sz) / 2f, cy - sz / 2f, sz, a)
-        val right = left + w
+        val right = left + w - dp(14f)
         when (c.kind) {
-            Kind.MEDIA -> drawEq(canvas, right - dp(14f), cy, c.playing, a)
-            Kind.CHARGING -> {
-                setA(percentPaint, GREEN, a)
-                canvas.drawText(c.text, right - dp(14f), cy + percentPaint.textSize * 0.35f, percentPaint)
-            }
-            Kind.NOTIFICATION -> {}
+            Kind.MEDIA -> drawEq(canvas, right, cy, c.playing, a)
+            Kind.CHARGING, Kind.BATTERY -> sideText(canvas, c.text, right, cy, c.accent, a)
+            Kind.TIMER, Kind.CALL -> if (c.chronoBase > 0L) sideText(canvas, chronoText(c), right, cy, c.accent, a)
+            Kind.PROGRESS -> drawRing(canvas, right - dp(9f), cy, dp(8f), c.progress, c.accent, a)
+            else -> {}
         }
     }
 
     private fun drawExpanded(canvas: Canvas, c: IslandContent, cx: Float, a: Float) {
         val l0 = cx - expW / 2f
+        val r0 = l0 + expW
         val pad = dp(16f)
         val isz = iconSize(c.kind)
         drawIcon(canvas, c, true, l0 + pad, pad, isz, a)
@@ -476,17 +595,24 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
             canvas.restore()
         }
         if (xl != null) {
-            setA(textPaint, GRAY, a)
+            setA(textPaint, C_GRAY, a)
             canvas.save()
             canvas.translate(tx, pad + (tl?.height ?: 0) + dp(2f))
             xl.draw(canvas)
             canvas.restore()
         }
         when (c.kind) {
-            Kind.MEDIA -> drawControls(canvas, c, cx, pad + isz + dp(32f), a)
-            Kind.CHARGING -> drawBattery(canvas, l0 + expW - pad, pad + isz / 2f, c.progress, a)
-            Kind.NOTIFICATION -> {}
+            Kind.MEDIA -> drawMedia(canvas, c, l0, r0, pad + isz, a)
+            Kind.CHARGING, Kind.BATTERY -> drawBar(canvas, r0 - pad - dp(80f), r0 - pad, pad + isz / 2f - dp(4f), dp(8f), c.progress, c.accent, a)
+            Kind.PROGRESS -> drawBar(canvas, l0 + pad, r0 - pad, pad + isz + dp(12f), dp(6f), c.progress, c.accent, a)
+            Kind.TIMER, Kind.CALL -> if (c.chronoBase > 0L) {
+                setA(bigPaint, c.accent, a)
+                canvas.drawText(chronoText(c), r0 - pad, pad + isz / 2f + bigPaint.textSize * 0.36f, bigPaint)
+            }
+            else -> {}
         }
+        actionCount = 0
+        if (hasActionRow(c)) drawActions(canvas, c, l0, r0, baseHFor(c) - dp(2f), a)
     }
 
     private fun drawIcon(canvas: Canvas, c: IslandContent, big: Boolean, x: Float, y: Float, size: Float, a: Float) {
@@ -494,21 +620,66 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
             drawBolt(canvas, x, y, size, a)
             return
         }
+        val g = c.glyph
+        if (g != null) {
+            setA(fill, c.accent, a * 0.22f)
+            canvas.drawCircle(x + size / 2f, y + size / 2f, size / 2f, fill)
+            glyphPaint.textSize = size * 0.5f
+            setA(glyphPaint, Color.WHITE, a)
+            canvas.drawText(g, x + size / 2f, y + size / 2f + glyphPaint.textSize * 0.36f, glyphPaint)
+            return
+        }
         rect2.set(x, y, x + size, y + size)
         val bmp = if (big) c.iconBig else c.iconSmall
         if (bmp == null) {
             setA(fill, PLACEHOLDER, a)
             canvas.drawRoundRect(rect2, size * 0.26f, size * 0.26f, fill)
-            return
+        } else {
+            bmpPaint.alpha = (255 * a.coerceIn(0f, 1f)).toInt()
+            canvas.drawBitmap(bmp, null, rect2, bmpPaint)
         }
-        bmpPaint.alpha = (255 * a.coerceIn(0f, 1f)).toInt()
-        canvas.drawBitmap(bmp, null, rect2, bmpPaint)
+        // ikon kecil aplikasi di pojok foto profil (seperti iOS)
+        val badge = c.badgeBmp
+        if (big && badge != null) {
+            val bs = dp(18f)
+            val bx = x + size - bs + dp(3f)
+            val by = y + size - bs + dp(3f)
+            val ring = dp(1.5f)
+            rect2.set(bx - ring, by - ring, bx + bs + ring, by + bs + ring)
+            setA(fill, Color.BLACK, a)
+            canvas.drawRoundRect(rect2, bs * 0.32f, bs * 0.32f, fill)
+            rect2.set(bx, by, bx + bs, by + bs)
+            canvas.drawBitmap(badge, null, rect2, bmpPaint)
+        }
+    }
+
+    private fun sideText(canvas: Canvas, t: String, rightX: Float, cy: Float, color: Int, a: Float) {
+        setA(sidePaint, color, a)
+        canvas.drawText(t, rightX, cy + sidePaint.textSize * 0.35f, sidePaint)
+    }
+
+    private fun drawRing(canvas: Canvas, cx: Float, cy: Float, r: Float, progress: Float, color: Int, a: Float) {
+        setA(ringPaint, Color.WHITE, a * 0.22f)
+        canvas.drawCircle(cx, cy, r, ringPaint)
+        setA(ringPaint, color, a)
+        arcRect.set(cx - r, cy - r, cx + r, cy + r)
+        canvas.drawArc(arcRect, -90f, 360f * progress.coerceIn(0f, 1f), false, ringPaint)
+    }
+
+    private fun drawBar(canvas: Canvas, left: Float, right: Float, top: Float, hgt: Float, progress: Float, color: Int, a: Float) {
+        val rad = hgt / 2f
+        rect2.set(left, top, right, top + hgt)
+        setA(fill, Color.WHITE, a * 0.18f)
+        canvas.drawRoundRect(rect2, rad, rad, fill)
+        rect2.set(left, top, left + max((right - left) * progress.coerceIn(0f, 1f), hgt), top + hgt)
+        setA(fill, color, a)
+        canvas.drawRoundRect(rect2, rad, rad, fill)
     }
 
     private fun drawBolt(canvas: Canvas, x: Float, y: Float, size: Float, a: Float) {
-        setA(fill, GREEN, a * 0.22f)
+        setA(fill, C_GREEN, a * 0.22f)
         canvas.drawCircle(x + size / 2f, y + size / 2f, size / 2f, fill)
-        setA(fill, GREEN, a)
+        setA(fill, C_GREEN, a)
         val u = size / 24f
         bolt.reset()
         bolt.moveTo(x + 13.5f * u, y + 4f * u)
@@ -524,7 +695,7 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
     private fun drawEq(canvas: Canvas, rightX: Float, cy: Float, playing: Boolean, a: Float) {
         val bw = dp(3f)
         val gap = dp(2.5f)
-        setA(fill, GREEN, a)
+        setA(fill, C_GREEN, a)
         for (i in 0 until 4) {
             val x = rightX - (4 - i) * bw - (3 - i) * gap
             val amp = if (playing) 0.5f + 0.5f * sin(phase * (7f + i * 2.1f) + i * 1.7f) else 0.15f
@@ -534,29 +705,37 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
         }
     }
 
-    private fun drawBattery(canvas: Canvas, rightX: Float, cy: Float, progress: Float, a: Float) {
-        val bw = dp(80f)
-        val bh = dp(8f)
-        rect2.set(rightX - bw, cy - bh / 2f, rightX, cy + bh / 2f)
-        setA(fill, Color.WHITE, a * 0.18f)
-        canvas.drawRoundRect(rect2, bh / 2f, bh / 2f, fill)
-        rect2.set(rightX - bw, cy - bh / 2f, rightX - bw + max(bw * progress.coerceIn(0f, 1f), bh), cy + bh / 2f)
-        setA(fill, GREEN, a)
-        canvas.drawRoundRect(rect2, bh / 2f, bh / 2f, fill)
+    private fun drawMedia(canvas: Canvas, c: IslandContent, l0: Float, r0: Float, iconBottom: Float, a: Float) {
+        val pad = dp(16f)
+        val barL = l0 + pad
+        val barR = r0 - pad
+        val barY = iconBottom + dp(14f)
+        val dur = c.mediaDur
+        if (dur > 0L) {
+            val pos = mediaPosition(c)
+            drawBar(canvas, barL, barR, barY, dp(4f), pos.toFloat() / dur, Color.WHITE, a * 0.9f)
+            setA(smallPaint, C_GRAY, a)
+            smallPaint.textAlign = Paint.Align.LEFT
+            canvas.drawText(posText(pos), barL, barY + dp(18f), smallPaint)
+            smallPaint.textAlign = Paint.Align.RIGHT
+            canvas.drawText(remText(dur - pos), barR, barY + dp(18f), smallPaint)
+            seekHit.set(barL, barY - dp(12f), barR, barY + dp(14f))
+        } else {
+            seekHit.setEmpty()
+        }
+        drawControls(canvas, c, (l0 + r0) / 2f, barY + dp(42f), a)
     }
 
     private fun drawControls(canvas: Canvas, c: IslandContent, cx: Float, cy: Float, a: Float) {
         val s = dp(11f)
-        val gap = dp(64f)
+        val gap = min(dp(96f), expW * 0.2f)
         setA(fill, Color.WHITE, a)
 
         val px = cx - gap
         val nx = cx + gap
         ctrl.reset()
-        // prev
         ctrl.moveTo(px + s, cy - s); ctrl.lineTo(px, cy); ctrl.lineTo(px + s, cy + s); ctrl.close()
         ctrl.moveTo(px, cy - s); ctrl.lineTo(px - s, cy); ctrl.lineTo(px, cy + s); ctrl.close()
-        // next
         ctrl.moveTo(nx - s, cy - s); ctrl.lineTo(nx, cy); ctrl.lineTo(nx - s, cy + s); ctrl.close()
         ctrl.moveTo(nx, cy - s); ctrl.lineTo(nx + s, cy); ctrl.lineTo(nx, cy + s); ctrl.close()
         canvas.drawPath(ctrl, fill)
@@ -581,6 +760,74 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
         prevHit.set(px - half, cy - half, px + half, cy + half)
         playHit.set(cx - half, cy - half, cx + half, cy + half)
         nextHit.set(nx - half, cy - half, nx + half, cy + half)
+    }
+
+    private fun drawActions(canvas: Canvas, c: IslandContent, l0: Float, r0: Float, top: Float, a: Float) {
+        val pad = dp(16f)
+        val gap = dp(8f)
+        val n = min(c.actions.size, 3)
+        val bw = (r0 - l0 - pad * 2 - gap * (n - 1)) / n
+        val bh = dp(34f)
+        for (i in 0 until n) {
+            val x = l0 + pad + i * (bw + gap)
+            val hit = actionHits[i]
+            hit.set(x, top, x + bw, top + bh)
+            setA(fill, Color.WHITE, a * 0.14f)
+            canvas.drawRoundRect(hit, bh / 2f, bh / 2f, fill)
+            setA(actionPaint, Color.WHITE, a)
+            val label = actionLabels.getOrNull(i) ?: c.actions[i].label
+            canvas.drawText(label, x + bw / 2f, top + bh / 2f + actionPaint.textSize * 0.35f, actionPaint)
+        }
+        actionCount = n
+    }
+
+    // =====================================================================================
+    //  Waktu
+    // =====================================================================================
+
+    private fun fmt(totalSec: Long): String {
+        val s = max(totalSec, 0L)
+        val h = s / 3600
+        val m = (s % 3600) / 60
+        val sec = s % 60
+        return if (h > 0) String.format(Locale.US, "%d:%02d:%02d", h, m, sec)
+        else String.format(Locale.US, "%d:%02d", m, sec)
+    }
+
+    private fun chronoText(c: IslandContent): String {
+        val now = System.currentTimeMillis()
+        val ms = if (c.countDown) c.chronoBase - now + 999L else now - c.chronoBase
+        val s = ms / 1000L
+        if (s != chronoS) {
+            chronoS = s
+            chronoStr = fmt(s)
+        }
+        return chronoStr
+    }
+
+    private fun mediaPosition(c: IslandContent): Long {
+        var p = c.mediaPos
+        if (p < 0L) return 0L
+        if (c.playing) p += ((SystemClock.elapsedRealtime() - c.mediaPosAt) * c.mediaSpeed).toLong()
+        return p.coerceIn(0L, max(c.mediaDur, 0L))
+    }
+
+    private fun posText(ms: Long): String {
+        val s = ms / 1000L
+        if (s != posS) {
+            posS = s
+            posStr = fmt(s)
+        }
+        return posStr
+    }
+
+    private fun remText(ms: Long): String {
+        val s = ms / 1000L
+        if (s != remS) {
+            remS = s
+            remStr = "-" + fmt(s)
+        }
+        return remStr
     }
 
     // =====================================================================================
@@ -613,6 +860,8 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
                 val ddy = y - downY
                 if (ddy < -dp(18f) && abs(ddy) > abs(ddx)) {
                     cb.onIslandSwipeUp()
+                } else if (ddy > dp(18f) && abs(ddy) > abs(ddx) && mode == Mode.COMPACT) {
+                    cb.onIslandTap() // tarik ke bawah = buka
                 } else if (abs(ddx) < slop && abs(ddy) < slop) {
                     handleTap(x, y)
                 }
@@ -630,12 +879,29 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
 
     private fun handleTap(x: Float, y: Float) {
         val c = expC
-        if (mode == Mode.EXPANDED && c != null && c.kind == Kind.MEDIA && aS.value > 0.5f && eS.value > 0.5f) {
-            cb.onIslandInteract()
-            when {
-                prevHit.contains(x, y) -> { c.onPrev?.invoke(); return }
-                playHit.contains(x, y) -> { c.onToggle?.invoke(); return }
-                nextHit.contains(x, y) -> { c.onNext?.invoke(); return }
+        if (mode == Mode.EXPANDED && c != null && aS.value > 0.5f && eS.value > 0.5f) {
+            for (i in 0 until actionCount) {
+                if (actionHits[i].contains(x, y)) {
+                    val act = c.actions.getOrNull(i)
+                    if (act != null) {
+                        act.perform()
+                        cb.onIslandActionRun()
+                    }
+                    return
+                }
+            }
+            if (c.kind == Kind.MEDIA) {
+                if (!seekHit.isEmpty && seekHit.contains(x, y) && c.mediaDur > 0L) {
+                    val f = ((x - seekHit.left) / seekHit.width()).coerceIn(0f, 1f)
+                    c.onSeek?.invoke((f * c.mediaDur).toLong())
+                    cb.onIslandInteract()
+                    return
+                }
+                when {
+                    prevHit.contains(x, y) -> { cb.onIslandInteract(); c.onPrev?.invoke(); return }
+                    playHit.contains(x, y) -> { cb.onIslandInteract(); c.onToggle?.invoke(); return }
+                    nextHit.contains(x, y) -> { cb.onIslandInteract(); c.onNext?.invoke(); return }
+                }
             }
         }
         cb.onIslandTap()
@@ -659,6 +925,6 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
     }
 
     private companion object {
-        const val MAX_EXP_H = 136f
+        const val MAX_EXP_H = 160f
     }
 }

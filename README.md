@@ -2,7 +2,17 @@
 
 Island hitam di tengah atas layar yang mengembang dengan animasi spring (kenyal, ada overshoot tipis, ikut refresh rate 120 Hz).
 
-**Yang ditampilkan**
+**Yang ditampilkan (semua aplikasi)**
+- Chat (WhatsApp, Telegram, IG, dll): foto pengirim + ikon aplikasi, pesan terakhir, tombol aksi, **balas langsung**
+- Panggilan masuk (tombol Jawab/Tolak dari aplikasinya) & panggilan berjalan dengan durasi
+- Timer, stopwatch, perekam layar/suara (live di island)
+- Unduhan / upload / instalasi dengan progres
+- Musik & video dengan progress bar, ketuk bar untuk lompat
+- Mode dering/getar/senyap, headset & earbuds Bluetooth, charging, baterai lemah
+- Lebar saat terbuka mengikuti layar: persen berbeda untuk potret & lanskap, berubah halus saat tablet diputar
+- Pilih aplikasi yang boleh tampil, sembunyikan isi pesan, notifikasi senyap on/off
+
+**Versi awal**
 - Notifikasi masuk (ikon aplikasi + judul + isi), tap untuk buka aplikasinya, swipe ke atas untuk tutup
 - Musik (Spotify, YT Music, dll): mode compact + equalizer, expand saat lagu ganti atau ditap, ada tombol prev / play-pause / next
 - Charging: muncul saat charger dicolok, dengan bar persen baterai

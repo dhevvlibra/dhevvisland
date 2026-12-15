@@ -1,32 +1,74 @@
 package com.dhevv.island
 
+import android.app.PendingIntent
+import android.app.RemoteInput
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.graphics.drawable.Drawable
 
-enum class Kind { NOTIFICATION, MEDIA, CHARGING }
+/**
+ * NOTIFICATION : notifikasi biasa dari aplikasi apa pun
+ * CALL         : panggilan masuk (sementara) / panggilan berjalan (live, dengan durasi)
+ * MEDIA        : musik & video dari aplikasi apa pun (MediaSession)
+ * TIMER        : timer, stopwatch, perekam layar/suara — notifikasi ongoing yang pakai chronometer
+ * PROGRESS     : unduhan, upload, instalasi — notifikasi ongoing yang pakai progress bar
+ * CHARGING / BATTERY / RINGER / DEVICE : event sistem
+ */
+enum class Kind { NOTIFICATION, CALL, MEDIA, TIMER, PROGRESS, CHARGING, BATTERY, RINGER, DEVICE }
 
-/** Isi yang ditampilkan island. [key] dipakai untuk membedakan "konten baru" vs "update konten yang sama". */
+val C_GREEN = Color.argb(255, 48, 209, 88)
+val C_ORANGE = Color.argb(255, 255, 159, 10)
+val C_BLUE = Color.argb(255, 10, 132, 255)
+val C_RED = Color.argb(255, 255, 69, 58)
+val C_GRAY = Color.argb(255, 180, 180, 188)
+
+class IslandAction(val label: String, val perform: () -> Unit)
+
+/**
+ * Isi yang ditampilkan island.
+ * [key] = identitas isi (beda key -> crossfade ke isi baru).
+ * [id]  = identitas "live activity" yang stabil (mis. "media" untuk semua lagu).
+ */
 class IslandContent(
     val kind: Kind,
     val icon: Drawable?,
     val title: String,
     val text: String,
     val key: String = "",
+    val id: String = key,
+    val badge: Drawable? = null,
+    val glyph: String? = null,
+    val accent: Int = C_GREEN,
     val playing: Boolean = false,
     val progress: Float = 0f,
+    val chronoBase: Long = 0L,
+    val countDown: Boolean = false,
+    val mediaPos: Long = -1L,
+    val mediaDur: Long = -1L,
+    val mediaSpeed: Float = 1f,
+    val mediaPosAt: Long = 0L,
+    val actions: List<IslandAction> = emptyList(),
+    val expandOnStart: Boolean = true,
     val onOpen: (() -> Unit)? = null,
     val onPrev: (() -> Unit)? = null,
     val onToggle: (() -> Unit)? = null,
     val onNext: (() -> Unit)? = null,
+    val onSeek: ((Long) -> Unit)? = null,
 ) {
     // Ikon dirender SEKALI jadi bitmap bulat, supaya tiap frame cukup drawBitmap (murah).
     internal var prepared = false
     internal var iconSmall: Bitmap? = null
     internal var iconBig: Bitmap? = null
+    internal var badgeBmp: Bitmap? = null
+    internal var since = 0L
 }
+
+/** Data balasan yang sedang ditulis di [ReplyActivity]. */
+class PendingReply(val to: String, val pi: PendingIntent, val inputs: Array<RemoteInput>)
 
 /** Titik temu antara host overlay, listener notifikasi, dan layar pengaturan (satu proses, main thread). */
 object Island {
     var overlay: IslandOverlay? = null
     var a11yActive = false
+    var pendingReply: PendingReply? = null
 }

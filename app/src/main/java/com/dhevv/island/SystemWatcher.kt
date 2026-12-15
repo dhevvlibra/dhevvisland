@@ -1,0 +1,191 @@
+package com.dhevv.island
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
+import android.os.BatteryManager
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+
+/**
+ * Event sistem yang tidak datang lewat notifikasi:
+ *  - charger dicolok, baterai lemah (20% & 10%)
+ *  - mode dering / getar / senyap
+ *  - headset, earbuds Bluetooth, speaker terhubung / terputus
+ */
+class SystemWatcher(private val ctx: Context, private val o: IslandOverlay) {
+
+    private val main = Handler(Looper.getMainLooper())
+    private val am = ctx.getSystemService(AudioManager::class.java)
+    private var started = 0L
+    private var lastLevel = -1
+    private val recent = HashMap<String, Long>()
+
+    private val receiver = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) {
+            when (i.action) {
+                Intent.ACTION_POWER_CONNECTED -> onPower()
+                Intent.ACTION_BATTERY_CHANGED -> onBattery(i, isInitialStickyBroadcast)
+                AudioManager.RINGER_MODE_CHANGED_ACTION -> if (!isInitialStickyBroadcast) onRinger()
+            }
+        }
+    }
+
+    private val deviceCb = object : AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+            addedDevices?.let { onDevices(it, true) }
+        }
+
+        override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
+            removedDevices?.let { onDevices(it, false) }
+        }
+    }
+
+    fun start() {
+        started = SystemClock.elapsedRealtime()
+        val f = IntentFilter().apply {
+            addAction(Intent.ACTION_POWER_CONNECTED)
+            addAction(Intent.ACTION_BATTERY_CHANGED)
+            addAction(AudioManager.RINGER_MODE_CHANGED_ACTION)
+        }
+        if (Build.VERSION.SDK_INT >= 33) {
+            ctx.registerReceiver(receiver, f, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            ctx.registerReceiver(receiver, f)
+        }
+        try {
+            am.registerAudioDeviceCallback(deviceCb, main)
+        } catch (_: Exception) {
+        }
+    }
+
+    fun stop() {
+        try {
+            ctx.unregisterReceiver(receiver)
+        } catch (_: Exception) {
+        }
+        try {
+            am.unregisterAudioDeviceCallback(deviceCb)
+        } catch (_: Exception) {
+        }
+    }
+
+    // ------------------------------------------------------------------ baterai
+
+    private fun batteryPct(i: Intent?): Int {
+        val level = i?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+        val scale = i?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
+        return if (level >= 0 && scale > 0) level * 100 / scale else -1
+    }
+
+    private fun onPower() {
+        if (!Prefs.feature(ctx, Prefs.F_BATTERY)) return
+        val bi = ctx.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val pct = batteryPct(bi).coerceAtLeast(0)
+        o.onCharging(
+            IslandContent(
+                kind = Kind.CHARGING,
+                icon = null,
+                title = "Mengisi daya",
+                text = "$pct%",
+                key = "charging",
+                accent = C_GREEN,
+                progress = pct / 100f,
+            )
+        )
+    }
+
+    private fun onBattery(i: Intent, initial: Boolean) {
+        val pct = batteryPct(i)
+        if (pct < 0) return
+        val plugged = i.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0
+        val prev = lastLevel
+        lastLevel = pct
+        if (initial || plugged || prev < 0 || !Prefs.feature(ctx, Prefs.F_BATTERY)) return
+        if ((prev > 20 && pct <= 20) || (prev > 10 && pct <= 10)) {
+            o.onSystem(
+                IslandContent(
+                    kind = Kind.BATTERY,
+                    icon = null,
+                    title = "Baterai lemah",
+                    text = "$pct%",
+                    key = "battery-$pct",
+                    glyph = "🪫",
+                    accent = C_RED,
+                    progress = pct / 100f,
+                ),
+                4000L,
+            )
+        }
+    }
+
+    // ------------------------------------------------------------------ dering
+
+    private fun onRinger() {
+        if (!Prefs.feature(ctx, Prefs.F_RINGER)) return
+        val (glyph, title, text, color) = when (am.ringerMode) {
+            AudioManager.RINGER_MODE_SILENT -> Quad("🔕", "Mode Senyap", "Semua suara dimatikan", C_ORANGE)
+            AudioManager.RINGER_MODE_VIBRATE -> Quad("📳", "Mode Getar", "Hanya getar", C_ORANGE)
+            else -> Quad("🔔", "Mode Dering", "Suara dering aktif", C_BLUE)
+        }
+        o.onSystem(
+            IslandContent(
+                kind = Kind.RINGER,
+                icon = null,
+                title = title,
+                text = text,
+                key = "ringer-$title",
+                glyph = glyph,
+                accent = color,
+            )
+        )
+    }
+
+    // ------------------------------------------------------------------ perangkat audio
+
+    private fun isHeadset(d: AudioDeviceInfo): Boolean {
+        if (!d.isSink) return false
+        return when (d.type) {
+            AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+            AudioDeviceInfo.TYPE_WIRED_HEADSET,
+            AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+            AudioDeviceInfo.TYPE_USB_HEADSET -> true
+            else -> Build.VERSION.SDK_INT >= 31 &&
+                (d.type == AudioDeviceInfo.TYPE_BLE_HEADSET || d.type == AudioDeviceInfo.TYPE_BLE_SPEAKER)
+        }
+    }
+
+    private fun onDevices(devices: Array<out AudioDeviceInfo>, added: Boolean) {
+        val now = SystemClock.elapsedRealtime()
+        if (now - started < 1500L) return // callback awal berisi perangkat yang sudah ada
+        if (!Prefs.feature(ctx, Prefs.F_DEVICE)) return
+        for (d in devices) {
+            if (!isHeadset(d)) continue
+            val name = d.productName?.toString()?.trim().takeUnless { it.isNullOrEmpty() } ?: "Headset"
+            val sig = "$added|$name"
+            val last = recent[sig]
+            if (last != null && now - last < 4000L) continue // A2DP + SCO sering datang dobel
+            recent[sig] = now
+            o.onSystem(
+                IslandContent(
+                    kind = Kind.DEVICE,
+                    icon = null,
+                    title = name,
+                    text = if (added) "Terhubung" else "Terputus",
+                    key = "device-$sig",
+                    glyph = "🎧",
+                    accent = if (added) C_BLUE else C_GRAY,
+                )
+            )
+            break
+        }
+    }
+
+    private data class Quad(val a: String, val b: String, val c: String, val d: Int)
+}

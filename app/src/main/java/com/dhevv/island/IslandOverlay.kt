@@ -1,15 +1,13 @@
 package com.dhevv.island
 
-import android.content.BroadcastReceiver
 import android.content.Context
-import android.content.Intent
-import android.content.IntentFilter
 import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
-import android.os.BatteryManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
+import android.util.DisplayMetrics
 import android.view.Display
 import android.view.Gravity
 import android.view.MotionEvent
@@ -21,15 +19,14 @@ import java.util.Locale
 /**
  * Mengurus window + "otak" state island.
  *
- * Dua window:
- *  - window GAMBAR: tidak bisa disentuh. Di mode Aksesibilitas ukurannya TETAP (tidak pernah di-resize),
- *    jadi tidak ada frame yang hilang gara-gara window berubah ukuran di awal animasi.
- *  - window SENTUH: transparan & kosong, ukurannya mengikuti island. Murah untuk di-resize
- *    dan tidak memengaruhi window gambar.
+ * - temp  : isi sementara yang terbuka sebentar (notifikasi, panggilan masuk, event sistem)
+ * - lives : "live activity" yang bertahan (musik, timer, panggilan berjalan, unduhan).
+ *           Yang prioritasnya paling tinggi tampil sebagai compact.
  *
- * [a11y] = true  -> TYPE_ACCESSIBILITY_OVERLAY (tampil di atas status bar, mode terbaik)
- * [a11y] = false -> TYPE_APPLICATION_OVERLAY (cadangan). Android memblokir sentuhan yang menembus
- *                   overlay biasa, jadi window gambar dikecilkan lagi saat island menciut.
+ * Dua window:
+ *  - window GAMBAR: tidak bisa disentuh. Di mode Aksesibilitas ukurannya tetap
+ *    (hanya berubah saat layar diputar), jadi animasi tidak patah gara-gara resize.
+ *  - window SENTUH: transparan & kosong, ukurannya mengikuti island.
  */
 class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : IslandView.Callbacks {
 
@@ -40,6 +37,7 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
     private val touchView = TouchView(ctx)
     private val lp = WindowManager.LayoutParams()
     private val tlp = WindowManager.LayoutParams()
+    private val system = SystemWatcher(ctx, this)
 
     private var attached = false
     private var big = false
@@ -48,36 +46,24 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
     private var highRefresh = false
     private var bestModeId = 0
     private var bestRate = 0f
-    private var media: IslandContent? = null
+    private var screenW = 0
+    private var screenH = 0
+
+    private val lives = LinkedHashMap<String, IslandContent>()
     private var temp: IslandContent? = null
 
     private val collapseRunnable = Runnable {
         temp = null
         showRest()
     }
-    private val mediaExpire = Runnable {
-        media = null
-        if (temp == null) showRest()
-    }
+    private val mediaExpire = Runnable { removeLive(MEDIA_ID) }
     private val dropRefresh = Runnable { setHighRefresh(false) }
 
-    private val powerReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) {
-            if (intent.action != Intent.ACTION_POWER_CONNECTED) return
-            val bi = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-            val level = bi?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
-            val scale = bi?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
-            val pct = if (level >= 0 && scale > 0) level * 100 / scale else 0
-            onCharging(
-                IslandContent(
-                    kind = Kind.CHARGING,
-                    icon = null,
-                    title = "Mengisi daya",
-                    text = "$pct%",
-                    key = "charging",
-                    progress = pct / 100f,
-                )
-            )
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) {}
+        override fun onDisplayRemoved(displayId: Int) {}
+        override fun onDisplayChanged(displayId: Int) {
+            if (displayId == Display.DEFAULT_DISPLAY) onScreenChanged()
         }
     }
 
@@ -85,7 +71,8 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
 
     fun start() {
         if (attached) return
-        view.applyPrefs()
+        readScreen()
+        view.setScreen(screenW.toFloat(), screenH.toFloat())
         findBestMode()
 
         big = a11y
@@ -110,13 +97,8 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
             return
         }
         attached = true
-
-        val f = IntentFilter(Intent.ACTION_POWER_CONNECTED)
-        if (Build.VERSION.SDK_INT >= 33) {
-            ctx.registerReceiver(powerReceiver, f, Context.RECEIVER_NOT_EXPORTED)
-        } else {
-            ctx.registerReceiver(powerReceiver, f)
-        }
+        system.start()
+        dm.registerDisplayListener(displayListener, handler)
         showRest()
     }
 
@@ -124,8 +106,9 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
         handler.removeCallbacksAndMessages(null)
         if (!attached) return
         attached = false
+        system.stop()
         try {
-            ctx.unregisterReceiver(powerReceiver)
+            dm.unregisterDisplayListener(displayListener)
         } catch (_: Exception) {
         }
         try {
@@ -142,44 +125,120 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
     fun applyPrefs() {
         if (!attached) return
         view.applyPrefs()
+        resizeWindows()
+        refresh()
+    }
+
+    // ------------------------------------------------------------------ rotasi layar
+
+    @Suppress("DEPRECATION")
+    private fun readScreen(): Boolean {
+        val d = dm.getDisplay(Display.DEFAULT_DISPLAY) ?: return false
+        val m = DisplayMetrics()
+        d.getRealMetrics(m)
+        if (m.widthPixels == screenW && m.heightPixels == screenH) return false
+        screenW = m.widthPixels
+        screenH = m.heightPixels
+        return true
+    }
+
+    private fun onScreenChanged() {
+        if (!attached || !readScreen()) return
+        view.setScreen(screenW.toFloat(), screenH.toFloat()) // lebar baru dianimasikan dengan spring
+        resizeWindows()
+        refresh()
+    }
+
+    private fun resizeWindows() {
         lp.y = topPx()
         lp.width = if (big) view.bigW else view.smallW
         lp.height = if (big) view.bigH else view.smallH
         update(view, lp)
+    }
+
+    private fun refresh() {
         val t = temp
         if (t != null) present(Mode.EXPANDED, t) else showRest()
     }
 
     // ------------------------------------------------------------------ event masuk
 
-    fun onNotification(c: IslandContent) = showTemp(c, 4500L)
+    fun onNotification(c: IslandContent) {
+        if (temp?.kind == Kind.CALL) return // jangan timpa panggilan masuk
+        showTemp(c, Prefs.int(ctx, Prefs.NOTIF_SEC).coerceIn(2, 15) * 1000L)
+    }
 
-    fun onCharging(c: IslandContent) = showTemp(c, 3500L)
+    fun onIncomingCall(c: IslandContent) = showTemp(c, 30_000L)
 
-    fun onMedia(c: IslandContent?) {
-        val prev = media
-        media = c
-        handler.removeCallbacks(mediaExpire)
-        if (c != null && !c.playing) handler.postDelayed(mediaExpire, 20_000L)
+    fun onSystem(c: IslandContent, ms: Long = 2500L) {
+        if (temp?.kind == Kind.CALL) return
+        showTemp(c, ms)
+    }
 
+    fun onCharging(c: IslandContent) = onSystem(c, 3500L)
+
+    /** Tambah / update live activity. */
+    fun onLive(c: IslandContent) {
+        val old = lives[c.id]
+        c.since = old?.since ?: SystemClock.elapsedRealtime()
+        if (old != null && old.key == c.key && old.prepared && old.icon === c.icon) {
+            // pakai ulang bitmap ikon, update progres jadi murah
+            c.prepared = true
+            c.iconSmall = old.iconSmall
+            c.iconBig = old.iconBig
+            c.badgeBmp = old.badgeBmp
+        }
+        lives[c.id] = c
         val t = temp
         when {
-            // lagu baru mulai -> expand sebentar
-            c != null && c.playing && (prev == null || prev.key != c.key) -> showTemp(c, 3500L)
-            // media sedang expand -> update isinya (play/pause, dll)
-            t != null && t.kind == Kind.MEDIA -> {
-                if (c == null) {
-                    collapse()
-                } else {
-                    temp = c
-                    present(Mode.EXPANDED, c)
-                }
+            c.expandOnStart && (old == null || old.key != c.key) && t?.kind != Kind.CALL -> showTemp(c, 3500L)
+            t != null && t.id == c.id -> {
+                temp = c
+                present(Mode.EXPANDED, c)
             }
             t == null -> showRest()
         }
     }
 
+    fun onMedia(c: IslandContent?) {
+        handler.removeCallbacks(mediaExpire)
+        if (c == null) {
+            removeLive(MEDIA_ID)
+            return
+        }
+        if (!c.playing) handler.postDelayed(mediaExpire, 20_000L)
+        onLive(c)
+    }
+
+    /** Hapus live activity / tutup isi sementara dengan id ini (mis. notifikasinya dihapus). */
+    fun removeLive(id: String) {
+        val had = lives.remove(id) != null
+        val t = temp
+        if (t != null && t.id == id) {
+            collapse()
+        } else if (had && t == null) {
+            showRest()
+        }
+    }
+
     // ------------------------------------------------------------------ state
+
+    private fun rank(c: IslandContent): Int = when (c.kind) {
+        Kind.CALL -> 5
+        Kind.TIMER -> 4
+        Kind.MEDIA -> if (c.playing) 3 else 1
+        Kind.PROGRESS -> 2
+        else -> 0
+    }
+
+    private fun top(): IslandContent? {
+        var best: IslandContent? = null
+        for (c in lives.values) {
+            val b = best
+            if (b == null || rank(c) > rank(b) || (rank(c) == rank(b) && c.since > b.since)) best = c
+        }
+        return best
+    }
 
     private fun showTemp(c: IslandContent, ms: Long) {
         temp = c
@@ -189,8 +248,8 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
     }
 
     private fun showRest() {
-        val m = media
-        if (m != null) present(Mode.COMPACT, m) else present(Mode.IDLE, null)
+        val t = top()
+        if (t != null) present(Mode.COMPACT, t) else present(Mode.IDLE, null)
     }
 
     private fun collapse() {
@@ -204,8 +263,7 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
         updateTouch(mode, c)
 
         if (mode == Mode.EXPANDED && !big) {
-            // Mode cadangan: besarkan window dulu, animasi baru mulai SETELAH window selesai
-            // berubah ukuran. Jadi frame pertama animasi tidak "loncat".
+            // Mode cadangan: besarkan window dulu, animasi mulai SETELAH window selesai berubah ukuran.
             setBig(true)
             deferring = true
             val my = ++token
@@ -224,7 +282,7 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
                     v.post(startAnim)
                 }
             })
-            handler.postDelayed(startAnim, 80L) // cadangan kalau layout tidak terjadi
+            handler.postDelayed(startAnim, 80L)
             return
         }
         token++
@@ -244,7 +302,7 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
         if (!attached) return
         val hidden = mode == Mode.IDLE && !view.idleVisible()
         val m = dp(6f)
-        val w = if (hidden) 1 else (view.targetW(mode) + m * 2).toInt()
+        val w = if (hidden) 1 else (view.targetW(mode, c) + m * 2).toInt()
         val h = if (hidden) 1 else (view.targetH(mode, c) + m).toInt()
         val nt = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
         val flags = if (hidden) tlp.flags or nt else tlp.flags and nt.inv()
@@ -275,12 +333,11 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
         bestRate = best.refreshRate
     }
 
-    /** Minta layar ke refresh rate tertinggi selama animasi, lalu lepas lagi supaya hemat baterai. */
     private fun setHighRefresh(on: Boolean) {
         if (!attached || bestModeId == 0 || highRefresh == on) return
         if (on) {
             val now = dm.getDisplay(Display.DEFAULT_DISPLAY)?.refreshRate ?: 0f
-            if (now >= bestRate - 1f) return // layar sudah di refresh maksimal, tidak perlu minta
+            if (now >= bestRate - 1f) return
         }
         highRefresh = on
         lp.preferredDisplayModeId = if (on) bestModeId else 0
@@ -291,13 +348,12 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
     // ------------------------------------------------------------------ callback dari view
 
     override fun onIslandTap() {
-        val c = temp ?: media
         if (view.mode == Mode.EXPANDED) {
-            c?.onOpen?.invoke()
+            (temp ?: top())?.onOpen?.invoke()
             collapse()
         } else if (view.mode == Mode.COMPACT) {
-            val m = media
-            if (m != null) showTemp(m, 6000L)
+            val t = top()
+            if (t != null) showTemp(t, 6000L)
         }
     }
 
@@ -309,6 +365,8 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
             handler.postDelayed(collapseRunnable, 5000L)
         }
     }
+
+    override fun onIslandActionRun() = collapse()
 
     override fun onIslandAnimStart() {
         handler.removeCallbacks(dropRefresh)
@@ -360,7 +418,6 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
 
     private fun topPx() = (Prefs.int(ctx, Prefs.TOP) * ctx.resources.displayMetrics.density).toInt()
 
-    /** Window sentuh: kosong, tidak menggambar apa pun, cuma meneruskan sentuhan ke island. */
     private inner class TouchView(c: Context) : View(c) {
         init {
             setWillNotDraw(true)
@@ -368,5 +425,9 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
 
         override fun onTouchEvent(event: MotionEvent): Boolean =
             view.handleTouch(event, (view.width - width) / 2f)
+    }
+
+    companion object {
+        const val MEDIA_ID = "media"
     }
 }
