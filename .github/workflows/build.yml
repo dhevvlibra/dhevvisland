@@ -5,24 +5,34 @@ on:
     branches: [main, master]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 17
 
-      - name: Build debug APK
+      - name: Build APK
         run: |
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon
+          cp app/build/outputs/apk/debug/app-debug.apk DhevIsland.apk
 
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: DhevIsland-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
+      # APK langsung ditaruh di halaman Release, jadi bisa diunduh sebagai file .apk (tanpa zip, tanpa login):
+      # https://github.com/<akun>/<repo>/releases/latest/download/DhevIsland.apk
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="v1.0.${{ github.run_number }}"
+          gh release create "$TAG" DhevIsland.apk \
+            --title "Dhev Island $TAG" \
+            --notes "APK otomatis dari commit ${{ github.sha }}" \
+            --latest

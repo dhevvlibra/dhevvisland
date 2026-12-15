@@ -57,3 +57,9 @@ Di `IslandView.kt`: `Spring(0f, 420f, 30f, ...)` untuk lebar/tinggi.
 - Naikkan kedua angka (mis. 520 / 34) → lebih cepat dan tegas
 - Turunkan angka kedua (mis. 24) → lebih kenyal / goyang
 - Angka kedua mendekati `2 × √kekakuan` (≈ 41 untuk 420) → tanpa overshoot
+
+## Download APK langsung
+
+https://github.com/dhevvlibra/dhevvisland/releases/latest/download/DhevIsland.apk
+
+Selalu mengarah ke build terbaru. Update baru bisa langsung di-install menimpa versi lama.
