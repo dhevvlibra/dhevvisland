@@ -11,9 +11,14 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
+import android.widget.Toast
 
 /** Pilih aplikasi mana saja yang boleh tampil di island (default: semua). */
 class AppsActivity : Activity() {
+
+    companion object {
+        const val EXTRA_FAV = "fav"
+    }
 
     private val bgColor = Color.argb(255, 11, 11, 15)
 
@@ -21,6 +26,7 @@ class AppsActivity : Activity() {
         super.onCreate(savedInstanceState)
         window.statusBarColor = bgColor
         window.navigationBarColor = bgColor
+        val favMode = intent.getBooleanExtra(EXTRA_FAV, false)
         val d = resources.displayMetrics.density
         fun dp(v: Int) = (v * d).toInt()
 
@@ -29,13 +35,17 @@ class AppsActivity : Activity() {
             setPadding(dp(20), dp(28), dp(20), dp(28))
         }
         root.addView(TextView(this).apply {
-            text = "Pilih aplikasi"
+            text = if (favMode) "Aplikasi favorit" else "Pilih aplikasi"
             textSize = 26f
             setTextColor(Color.WHITE)
             typeface = Typeface.DEFAULT_BOLD
         })
         root.addView(TextView(this).apply {
-            text = "Matikan aplikasi yang tidak mau muncul di island. Berlaku untuk notifikasi, musik, timer, dan unduhan."
+            text = if (favMode) {
+                "Pilih maksimal ${Prefs.MAX_FAVS} aplikasi. Muncul di panel saat island diketuk ketika sedang tidak dipakai."
+            } else {
+                "Matikan aplikasi yang tidak mau muncul di island. Berlaku untuk notifikasi, musik, timer, dan unduhan."
+            }
             textSize = 13f
             setTextColor(Color.argb(255, 170, 170, 182))
             setPadding(0, dp(8), 0, dp(12))
@@ -63,14 +73,24 @@ class AppsActivity : Activity() {
                 if (isFinishing) return@runOnUiThread
                 root.removeView(loading)
                 val excluded = Prefs.excluded(this)
+                val favs = Prefs.favorites(this)
                 for ((pkg, label) in apps) {
                     root.addView(Switch(this).apply {
                         text = label
                         textSize = 15f
                         setTextColor(Color.WHITE)
                         setPadding(0, dp(10), 0, dp(10))
-                        isChecked = pkg !in excluded
-                        setOnCheckedChangeListener { _, on -> Prefs.setExcluded(this@AppsActivity, pkg, !on) }
+                        isChecked = if (favMode) pkg in favs else pkg !in excluded
+                        setOnCheckedChangeListener { sw, on ->
+                            if (favMode) {
+                                if (!Prefs.setFavorite(this@AppsActivity, pkg, on)) {
+                                    sw.isChecked = false
+                                    Toast.makeText(this@AppsActivity, "Maksimal ${Prefs.MAX_FAVS} aplikasi favorit", Toast.LENGTH_SHORT).show()
+                                }
+                            } else {
+                                Prefs.setExcluded(this@AppsActivity, pkg, !on)
+                            }
+                        }
                     })
                 }
             }

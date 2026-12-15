@@ -27,6 +27,7 @@ import java.util.Locale
 class MainActivity : Activity() {
 
     private lateinit var status: TextView
+    private val longNames = arrayOf("Tidak ada", "Screenshot", "Senter", "Kunci layar", "Buka panel")
     private val bgColor = Color.argb(255, 11, 11, 15)
     private val handler = Handler(Looper.getMainLooper())
     private val clearTestMedia = Runnable { Island.overlay?.onMedia(null) }
@@ -113,6 +114,30 @@ class MainActivity : Activity() {
         root.addView(toggle("Sembunyikan isi pesan (privasi)", Prefs.HIDE_CONTENT, false))
         root.addView(button("Pilih aplikasi yang tampil…") {
             startActivity(Intent(this, AppsActivity::class.java))
+        })
+
+        // ------------------------------------------------------------ panel
+        root.addView(header("PANEL & SENTUHAN"))
+        root.addView(label(
+            "Ketuk island saat sedang tidak dipakai untuk membuka panel: jam, baterai, tombol cepat, " +
+                "aplikasi favorit, lagu terakhir, dan timer cepat."
+        ))
+        root.addView(button("Pilih aplikasi favorit (maks ${Prefs.MAX_FAVS})…") {
+            startActivity(Intent(this, AppsActivity::class.java).putExtra(AppsActivity.EXTRA_FAV, true))
+        })
+        root.addView(Button(this).apply {
+            isAllCaps = false
+            text = "Tekan lama island: " + longNames[Prefs.int(this@MainActivity, Prefs.LONG_ACTION).coerceIn(0, 4)]
+            setOnClickListener {
+                val next = (Prefs.int(this@MainActivity, Prefs.LONG_ACTION) + 1) % longNames.size
+                Prefs.setInt(this@MainActivity, Prefs.LONG_ACTION, next)
+                text = "Tekan lama island: " + longNames[next]
+            }
+        })
+        root.addView(toggle("Getar halus saat menyentuh island", Prefs.HAPTIC, true))
+        root.addView(button("Tes panel") {
+            val o = Island.overlay
+            if (o == null) toast("Aktifkan island dulu") else o.openPanel()
         })
 
         // ------------------------------------------------------------ ukuran

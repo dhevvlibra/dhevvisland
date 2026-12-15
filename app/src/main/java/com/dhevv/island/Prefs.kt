@@ -28,13 +28,17 @@ object Prefs {
     const val F_RINGER = "fRinger"
     const val F_DEVICE = "fDevice"
     const val F_BATTERY = "fBattery"
+    const val HAPTIC = "fHaptic"
+    const val LONG_ACTION = "longAction" // 0 tidak ada, 1 screenshot, 2 senter, 3 kunci layar, 4 buka panel
 
     private const val EXCLUDED = "excluded"
+    private const val FAVS = "favs"
+    const val MAX_FAVS = 6
 
     private val defInt = mapOf(
         TOP to 6, PILL_W to 110, PILL_H to 30,
         EXP_PORT to 58, EXP_LAND to 44, NOTIF_SEC to 5,
-        SHADOW to 60, BLUR to 50,
+        SHADOW to 60, BLUR to 50, LONG_ACTION to 1,
     )
 
     private fun sp(c: Context) = c.getSharedPreferences("island", Context.MODE_PRIVATE)
@@ -44,6 +48,23 @@ object Prefs {
     fun feature(c: Context, k: String): Boolean = sp(c).getBoolean(k, true)
     fun setInt(c: Context, k: String, v: Int) = sp(c).edit().putInt(k, v).apply()
     fun setBool(c: Context, k: String, v: Boolean) = sp(c).edit().putBoolean(k, v).apply()
+
+    fun favorites(c: Context): List<String> =
+        (sp(c).getString(FAVS, "") ?: "").split(',').filter { it.isNotBlank() }
+
+    /** @return false kalau sudah penuh ([MAX_FAVS]). */
+    fun setFavorite(c: Context, pkg: String, on: Boolean): Boolean {
+        val l = favorites(c).toMutableList()
+        if (on) {
+            if (pkg in l) return true
+            if (l.size >= MAX_FAVS) return false
+            l.add(pkg)
+        } else {
+            l.remove(pkg)
+        }
+        sp(c).edit().putString(FAVS, l.joinToString(",")).apply()
+        return true
+    }
 
     fun excluded(c: Context): Set<String> = sp(c).getStringSet(EXCLUDED, null)?.toSet() ?: emptySet()
 

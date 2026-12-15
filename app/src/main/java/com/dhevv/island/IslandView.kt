@@ -10,6 +10,7 @@ import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
+import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.os.SystemClock
 import android.text.Layout
@@ -21,6 +22,8 @@ import android.view.Choreographer
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.max
@@ -56,6 +59,9 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
         fun onIslandAnimStart()
         fun onIslandSettled()
         fun onIslandStats(fps: Float, worstMs: Float)
+        fun onIslandLongPress()
+        fun onIslandHaptic(strong: Boolean)
+        fun onPanel(code: Int)
     }
 
     var mode = Mode.IDLE
@@ -94,7 +100,9 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
     private val cS = Spring(0f, 900f, 60f, 0.002f)
     private val aS = Spring(1f, 700f, 53f, 0.002f)
     private val vS = Spring(1f, 500f, 45f, 0.002f)
-    private val pS = Spring(1f, 600f, 30f, 0.0005f)
+    // efek kenyal saat ditekan (damping ratio ~0.33 -> memantul beberapa kali saat dilepas)
+    private val pX = Spring(1f, 520f, 15f, 0.0005f)
+    private val pY = Spring(1f, 520f, 15f, 0.0005f)
 
     // ---------- gambar ----------
     private val bg = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -154,6 +162,47 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
     private val actionHits = Array(3) { RectF() }
     private var actionCount = 0
     private var actionLabels: List<String> = emptyList()
+    // ---------- panel ----------
+    private var panel: PanelState? = null
+    private val favBmps = HashMap<String, Bitmap?>()
+    private var musicBmp: Bitmap? = null
+    private var musicKey = ""
+    private var musicTitle = ""
+    private var musicArtist = ""
+    private var panelInfo = ""
+    private val panelHits = Array(24) { RectF() }
+    private val panelCodes = IntArray(24)
+    private var panelCount = 0
+    private val clockFmt = SimpleDateFormat("HH:mm", Locale.US)
+    private val dateFmt = SimpleDateFormat("EEEE, d MMM", Locale("id", "ID"))
+    private var clockMin = Long.MIN_VALUE
+    private var clockStr = ""
+    private var dateStr = ""
+    private val clockPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        textSize = sp(34f)
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+    }
+    private val datePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        textSize = sp(14f)
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        textAlign = Paint.Align.RIGHT
+    }
+    private val infoPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        textSize = sp(13f)
+        textAlign = Paint.Align.RIGHT
+    }
+    private val labelPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        textSize = sp(13f)
+    }
+    private val musicTitlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        textSize = sp(14f)
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+    }
+    private val musicArtistPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        textSize = sp(12f)
+    }
+    private val playPath = Path()
+
     private var titleLayout: StaticLayout? = null
     private var textLayout: StaticLayout? = null
 
@@ -170,6 +219,16 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
     private var downX = 0f
     private var downY = 0f
     private var downOnIsland = false
+    private var longFired = false
+    private val longPress = Runnable {
+        if (downOnIsland && mode != Mode.EXPANDED) {
+            longFired = true
+            pX.target = 1f
+            pY.target = 1f
+            kick()
+            cb.onIslandLongPress()
+        }
+    }
 
     // ---------- frame loop + statistik ----------
     private var lastNanos = 0L
@@ -262,6 +321,7 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
         expW = (sw * pct).coerceIn(min(dp(340f), maxW), maxW)
 
         expC?.let { buildLayouts(it) }
+        layoutPanelText()
         retarget()
         if (!initialized) {
             initialized = true
@@ -331,6 +391,7 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
     private fun baseHFor(c: IslandContent?): Float = dp(
         when (c?.kind) {
             Kind.MEDIA -> 156f
+            Kind.PANEL -> PANEL_H
             Kind.NOTIFICATION, null -> 92f
             Kind.PROGRESS -> 96f
             else -> 76f
@@ -399,7 +460,7 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
 
     private fun springsSettled() =
         wS.isSettled && hS.isSettled && eS.isSettled && cS.isSettled &&
-            aS.isSettled && vS.isSettled && pS.isSettled && expPending == null
+            aS.isSettled && vS.isSettled && pX.isSettled && pY.isSettled && expPending == null
 
     private fun busy(): Boolean {
         if (!springsSettled()) return true
@@ -420,7 +481,8 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
             Mode.EXPANDED -> expC
             Mode.IDLE -> null
         }
-        return c != null && isChrono(c.kind) && c.chronoBase > 0L
+        if (c == null) return false
+        return c.kind == Kind.PANEL || (isChrono(c.kind) && c.chronoBase > 0L)
     }
 
     /** Timer & panggilan cukup digambar ulang tiap pergantian detik, bukan tiap frame. */
@@ -438,7 +500,8 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
         cS.step(dt)
         aS.step(dt)
         vS.step(dt)
-        pS.step(dt)
+        pX.step(dt)
+        pY.step(dt)
         phase += dt
         if (phase > 1000f) phase = 0f
 
@@ -461,6 +524,7 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
     override fun onDetachedFromWindow() {
         Choreographer.getInstance().removeFrameCallback(frameCb)
         removeCallbacks(secTick)
+        removeCallbacks(longPress)
         scheduled = false
         super.onDetachedFromWindow()
     }
@@ -545,8 +609,7 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
         val r = min(h / 2f, dp(34f))
 
         canvas.save()
-        val ps = pS.value
-        canvas.scale(ps, ps, cx, 0f)
+        canvas.scale(pX.value, pY.value, cx, 0f)
         drawHalo(canvas, left, w, h, r, vis)
         setA(bg, Color.BLACK, vis)
         setA(stroke, STROKE, vis)
@@ -615,6 +678,11 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
     }
 
     private fun drawExpanded(canvas: Canvas, c: IslandContent, cx: Float, a: Float) {
+        if (c.kind == Kind.PANEL) {
+            actionCount = 0
+            drawPanel(canvas, cx, a)
+            return
+        }
         val l0 = cx - expW / 2f
         val r0 = l0 + expW
         val pad = dp(16f)
@@ -819,6 +887,196 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
     }
 
     // =====================================================================================
+    //  Panel (island diketuk saat tidak dipakai)
+    // =====================================================================================
+
+    fun setPanel(p: PanelState) {
+        panel = p
+        val favSize = dp(40f).toInt()
+        for (f in p.favs) {
+            if (!favBmps.containsKey(f.pkg)) favBmps[f.pkg] = f.icon?.let { roundIcon(it, favSize, 0.26f) }
+        }
+        val m = p.music
+        if (m == null) {
+            musicBmp = null
+            musicKey = ""
+        } else if (m.key != musicKey) {
+            musicKey = m.key
+            val art = m.art
+            musicBmp = if (art != null) roundIcon(BitmapDrawable(resources, art), dp(36f).toInt(), 0.2f) else null
+        }
+        val sb = StringBuilder()
+        sb.append(if (p.charging) "⚡ " else "🔋 ").append(p.battery).append('%')
+        if (p.alarm != null) sb.append("    ⏰ ").append(p.alarm)
+        panelInfo = sb.toString()
+        layoutPanelText()
+        invalidate()
+    }
+
+    private fun layoutPanelText() {
+        val m = panel?.music ?: return
+        val musicW = (expW - dp(32f)) * 0.55f
+        val tw = musicW - dp(46f) - dp(44f)
+        musicTitle = TextUtils.ellipsize(m.title, musicTitlePaint, tw, TextUtils.TruncateAt.END).toString()
+        musicArtist = TextUtils.ellipsize(m.artist, musicArtistPaint, tw, TextUtils.TruncateAt.END).toString()
+    }
+
+    private fun addHit(l: Float, t: Float, r: Float, b: Float, code: Int) {
+        if (panelCount >= panelHits.size) return
+        panelHits[panelCount].set(l, t, r, b)
+        panelCodes[panelCount] = code
+        panelCount++
+    }
+
+    private fun updateClock() {
+        val now = System.currentTimeMillis()
+        val min = now / 60_000L
+        if (min != clockMin) {
+            clockMin = min
+            val d = Date(now)
+            clockStr = clockFmt.format(d)
+            dateStr = dateFmt.format(d)
+        }
+    }
+
+    private fun roundButton(canvas: Canvas, cx: Float, cy: Float, r: Float, glyph: String, active: Boolean, enabled: Boolean, a: Float) {
+        val ea = if (enabled) a else a * 0.35f
+        setA(fill, Color.WHITE, ea * (if (active) 0.9f else 0.13f))
+        canvas.drawCircle(cx, cy, r, fill)
+        glyphPaint.textSize = r * 0.85f
+        setA(glyphPaint, Color.WHITE, ea)
+        canvas.drawText(glyph, cx, cy + glyphPaint.textSize * 0.36f, glyphPaint)
+    }
+
+    private fun chip(canvas: Canvas, left: Float, cy: Float, w: Float, label: String, code: Int, a: Float) {
+        val h = dp(34f)
+        rect2.set(left, cy - h / 2f, left + w, cy + h / 2f)
+        setA(fill, Color.WHITE, a * 0.14f)
+        canvas.drawRoundRect(rect2, h / 2f, h / 2f, fill)
+        setA(actionPaint, Color.WHITE, a)
+        canvas.drawText(label, left + w / 2f, cy + actionPaint.textSize * 0.35f, actionPaint)
+        addHit(rect2.left, rect2.top - dp(4f), rect2.right, rect2.bottom + dp(4f), code)
+    }
+
+    private fun drawPanel(canvas: Canvas, cx: Float, a: Float) {
+        val p = panel ?: return
+        val l0 = cx - expW / 2f
+        val r0 = l0 + expW
+        val pad = dp(16f)
+        panelCount = 0
+        updateClock()
+
+        // --- baris 1: jam, tanggal, baterai, alarm
+        setA(clockPaint, Color.WHITE, a)
+        canvas.drawText(clockStr, l0 + pad, pad + dp(38f), clockPaint)
+        setA(datePaint, Color.WHITE, a)
+        canvas.drawText(dateStr, r0 - pad, pad + dp(18f), datePaint)
+        setA(infoPaint, C_GRAY, a)
+        canvas.drawText(panelInfo, r0 - pad, pad + dp(38f), infoPaint)
+        addHit(l0 + pad, pad, l0 + pad + dp(150f), pad + dp(48f), PanelCode.CLOCK)
+
+        // --- baris 2: tombol cepat
+        val by = dp(106f)
+        val slot = (expW - pad * 2) / 5f
+        val br = dp(22f)
+        fun btn(i: Int, glyph: String, active: Boolean, enabled: Boolean, code: Int) {
+            val bx = l0 + pad + slot * (i + 0.5f)
+            roundButton(canvas, bx, by, br, glyph, active, enabled, a)
+            addHit(bx - slot / 2f, by - dp(28f), bx + slot / 2f, by + dp(28f), code)
+        }
+        btn(0, "🔦", p.torch, p.hasTorch, PanelCode.TORCH)
+        btn(1, "📸", false, p.canGlobal, PanelCode.SHOT)
+        btn(2, "🔒", false, p.canGlobal, PanelCode.LOCK)
+        btn(3, if (p.vibrate) "📳" else "🔔", p.vibrate, true, PanelCode.RINGER)
+        btn(4, "🗂️", false, p.canGlobal, PanelCode.RECENTS)
+
+        // --- baris 3: aplikasi favorit
+        val fy = dp(164f)
+        val favs = p.favs
+        if (favs.isEmpty()) {
+            val label = "+  Pilih aplikasi favorit"
+            val w = actionPaint.measureText(label) + dp(36f)
+            chip(canvas, cx - w / 2f, fy, w, label, PanelCode.FAV_SETUP, a)
+        } else {
+            val n = min(favs.size, Prefs.MAX_FAVS)
+            val fslot = min((expW - pad * 2) / Prefs.MAX_FAVS, dp(76f))
+            val start = cx - fslot * n / 2f
+            val half = dp(20f)
+            for (i in 0 until n) {
+                val fx = start + fslot * (i + 0.5f)
+                rect2.set(fx - half, fy - half, fx + half, fy + half)
+                val bmp = favBmps[favs[i].pkg]
+                if (bmp != null) {
+                    bmpPaint.alpha = (255 * a.coerceIn(0f, 1f)).toInt()
+                    canvas.drawBitmap(bmp, null, rect2, bmpPaint)
+                } else {
+                    setA(fill, PLACEHOLDER, a)
+                    canvas.drawRoundRect(rect2, half * 0.5f, half * 0.5f, fill)
+                }
+                addHit(fx - fslot / 2f, fy - dp(26f), fx + fslot / 2f, fy + dp(26f), PanelCode.FAV0 + i)
+            }
+        }
+
+        // --- baris 4: lagu terakhir + timer cepat
+        val dy = dp(216f)
+        val chipW = dp(54f)
+        val gap = dp(8f)
+        val m = p.music
+        if (m != null) {
+            val left = l0 + pad
+            val musicW = (expW - pad * 2) * 0.55f
+            rect2.set(left, dy - dp(18f), left + dp(36f), dy + dp(18f))
+            val art = musicBmp
+            if (art != null) {
+                bmpPaint.alpha = (255 * a.coerceIn(0f, 1f)).toInt()
+                canvas.drawBitmap(art, null, rect2, bmpPaint)
+            } else {
+                setA(fill, PLACEHOLDER, a)
+                canvas.drawRoundRect(rect2, dp(7f), dp(7f), fill)
+            }
+            setA(musicTitlePaint, Color.WHITE, a)
+            canvas.drawText(musicTitle, left + dp(46f), dy - dp(2f), musicTitlePaint)
+            setA(musicArtistPaint, C_GRAY, a)
+            canvas.drawText(musicArtist, left + dp(46f), dy + dp(14f), musicArtistPaint)
+            addHit(left, dy - dp(22f), left + musicW - dp(44f), dy + dp(22f), PanelCode.MUSIC_OPEN)
+
+            val px = left + musicW - dp(18f)
+            val pr = dp(17f)
+            setA(fill, Color.WHITE, a * 0.9f)
+            canvas.drawCircle(px, dy, pr, fill)
+            setA(fill, Color.BLACK, a)
+            val s = dp(6f)
+            playPath.reset()
+            playPath.moveTo(px - s * 0.7f, dy - s)
+            playPath.lineTo(px + s, dy)
+            playPath.lineTo(px - s * 0.7f, dy + s)
+            playPath.close()
+            canvas.drawPath(playPath, fill)
+            addHit(px - dp(24f), dy - dp(24f), px + dp(24f), dy + dp(24f), PanelCode.MUSIC_PLAY)
+        }
+
+        if (p.timerRunning) {
+            val label = "Batal timer"
+            val w = actionPaint.measureText(label) + dp(32f)
+            val left = if (m != null) r0 - pad - w else cx - w / 2f
+            chip(canvas, left, dy, w, label, PanelCode.T_CANCEL, a)
+        } else {
+            val chipsW = chipW * 3 + gap * 2
+            val label = "⏱  Timer cepat"
+            val labelW = if (m != null) 0f else labelPaint.measureText(label) + dp(12f)
+            var x = if (m != null) r0 - pad - chipsW else cx - (labelW + chipsW) / 2f
+            if (m == null) {
+                setA(labelPaint, C_GRAY, a)
+                canvas.drawText(label, x, dy + labelPaint.textSize * 0.35f, labelPaint)
+                x += labelW
+            }
+            chip(canvas, x, dy, chipW, "1m", PanelCode.T1, a)
+            chip(canvas, x + chipW + gap, dy, chipW, "5m", PanelCode.T5, a)
+            chip(canvas, x + (chipW + gap) * 2, dy, chipW, "10m", PanelCode.T10, a)
+        }
+    }
+
+    // =====================================================================================
     //  Waktu
     // =====================================================================================
 
@@ -881,18 +1139,36 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
                 touchRect.set(islandRect)
                 touchRect.inset(-dp(8f), -dp(8f))
                 downOnIsland = !islandRect.isEmpty && touchRect.contains(x, y)
+                longFired = false
+                removeCallbacks(longPress)
                 if (downOnIsland) {
-                    pS.target = 0.965f
+                    if (mode == Mode.EXPANDED) {
+                        pX.target = 0.985f
+                        pY.target = 0.985f
+                    } else {
+                        // squash: melebar & memendek, lalu memantul balik saat dilepas
+                        pX.target = 1.04f
+                        pY.target = 0.88f
+                        postDelayed(longPress, ViewConfiguration.getLongPressTimeout().toLong())
+                    }
                     notifiedSettled = false
                     kick()
+                    cb.onIslandHaptic(false)
                 }
                 return downOnIsland
             }
+            MotionEvent.ACTION_MOVE -> {
+                if (abs(x - downX) > slop || abs(y - downY) > slop) removeCallbacks(longPress)
+                return downOnIsland
+            }
             MotionEvent.ACTION_UP -> {
-                pS.target = 1f
+                removeCallbacks(longPress)
+                pX.target = 1f
+                pY.target = 1f
                 kick()
                 if (!downOnIsland) return false
                 downOnIsland = false
+                if (longFired) return true
                 val ddx = x - downX
                 val ddy = y - downY
                 if (ddy < -dp(18f) && abs(ddy) > abs(ddx)) {
@@ -905,7 +1181,9 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
                 return true
             }
             MotionEvent.ACTION_CANCEL -> {
-                pS.target = 1f
+                removeCallbacks(longPress)
+                pX.target = 1f
+                pY.target = 1f
                 kick()
                 downOnIsland = false
                 return true
@@ -916,6 +1194,18 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
 
     private fun handleTap(x: Float, y: Float) {
         val c = expC
+        if (mode == Mode.EXPANDED && c != null && c.kind == Kind.PANEL) {
+            if (eS.value > 0.5f) {
+                for (i in 0 until panelCount) {
+                    if (panelHits[i].contains(x, y)) {
+                        cb.onPanel(panelCodes[i])
+                        return
+                    }
+                }
+            }
+            cb.onIslandInteract()
+            return
+        }
         if (mode == Mode.EXPANDED && c != null && aS.value > 0.5f && eS.value > 0.5f) {
             for (i in 0 until actionCount) {
                 if (actionHits[i].contains(x, y)) {
@@ -962,7 +1252,8 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
     }
 
     private companion object {
-        const val MAX_EXP_H = 160f
+        const val PANEL_H = 252f
+        const val MAX_EXP_H = 252f
         const val HALO_LAYERS = 7
     }
 }

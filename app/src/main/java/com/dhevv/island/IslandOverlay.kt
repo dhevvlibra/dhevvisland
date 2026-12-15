@@ -1,7 +1,21 @@
 package com.dhevv.island
 
+import android.accessibilityservice.AccessibilityService
+import android.app.AlarmManager
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.PixelFormat
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
+import android.media.AudioManager
+import android.media.Ringtone
+import android.media.RingtoneManager
+import android.os.BatteryManager
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.provider.AlarmClock
+import android.view.KeyEvent
 import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.Handler
@@ -14,6 +28,8 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.widget.Toast
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 
 /**
@@ -52,6 +68,31 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
 
     private val lives = LinkedHashMap<String, IslandContent>()
     private var temp: IslandContent? = null
+
+    // ---- panel, senter, timer, getar
+    private val am = ctx.getSystemService(AudioManager::class.java)
+    private val cam = ctx.getSystemService(CameraManager::class.java)
+    private val vibrator = ctx.getSystemService(Vibrator::class.java)
+    private var torchId: String? = null
+    private var torchOn = false
+    private var lastPanel: PanelState? = null
+    private var timerEnd = 0L
+    private var timerMin = 0
+    private var ringtone: Ringtone? = null
+    private val panelContent = IslandContent(kind = Kind.PANEL, icon = null, title = "", text = "", key = PANEL_ID, expandOnStart = false)
+    private val timerDone = Runnable { finishTimer() }
+    private val stopRingtone = Runnable { ringtone?.stop() }
+    private val musicFallback = Runnable {
+        if (!lives.containsKey(MEDIA_ID)) Island.lastMedia?.let { launchApp(it.pkg) }
+    }
+    private val torchCb = object : CameraManager.TorchCallback() {
+        override fun onTorchModeChanged(cameraId: String, enabled: Boolean) {
+            if (cameraId == torchId) {
+                torchOn = enabled
+                refreshPanel()
+            }
+        }
+    }
 
     private val collapseRunnable = Runnable {
         temp = null
@@ -101,6 +142,11 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
         attached = true
         system.start()
         dm.registerDisplayListener(displayListener, handler)
+        torchId = findTorch()
+        try {
+            cam.registerTorchCallback(torchCb, handler)
+        } catch (_: Exception) {
+        }
         showRest()
     }
 
@@ -109,6 +155,11 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
         if (!attached) return
         attached = false
         system.stop()
+        ringtone?.stop()
+        try {
+            cam.unregisterTorchCallback(torchCb)
+        } catch (_: Exception) {
+        }
         try {
             dm.unregisterDisplayListener(displayListener)
         } catch (_: Exception) {
@@ -173,7 +224,12 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
     fun onIncomingCall(c: IslandContent) = showTemp(c, 30_000L)
 
     fun onSystem(c: IslandContent, ms: Long = 2500L) {
-        if (temp?.kind == Kind.CALL) return
+        val t = temp
+        if (t?.kind == Kind.CALL) return
+        if (t?.kind == Kind.PANEL && c.kind == Kind.RINGER) {
+            refreshPanel()
+            return
+        }
         showTemp(c, ms)
     }
 
@@ -220,6 +276,226 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
             collapse()
         } else if (had && t == null) {
             showRest()
+        }
+    }
+
+    // ------------------------------------------------------------------ panel
+
+    fun openPanel() {
+        if (!attached) return
+        val p = buildPanel()
+        lastPanel = p
+        view.setPanel(p)
+        showTemp(panelContent, PANEL_MS)
+    }
+
+    private fun refreshPanel() {
+        if (temp?.kind != Kind.PANEL) return
+        val p = buildPanel()
+        lastPanel = p
+        view.setPanel(p)
+    }
+
+    private val canGlobal: Boolean get() = a11y && Build.VERSION.SDK_INT >= 28
+
+    private fun buildPanel(): PanelState {
+        val bi = ctx.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val level = bi?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+        val scale = bi?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
+        val pct = if (level >= 0 && scale > 0) level * 100 / scale else 0
+        val charging = (bi?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0) != 0
+        val alarm = try {
+            ctx.getSystemService(AlarmManager::class.java)?.nextAlarmClock?.triggerTime
+        } catch (_: Exception) {
+            null
+        }
+        val pm = ctx.packageManager
+        val favs = Prefs.favorites(ctx).mapNotNull { pkg ->
+            try {
+                val ai = pm.getApplicationInfo(pkg, 0)
+                FavApp(pkg, pm.getApplicationLabel(ai).toString(), pm.getApplicationIcon(ai))
+            } catch (_: Exception) {
+                null
+            }
+        }
+        return PanelState(
+            battery = pct,
+            charging = charging,
+            alarm = alarm?.let { SimpleDateFormat("HH:mm", Locale.US).format(Date(it)) },
+            torch = torchOn,
+            hasTorch = torchId != null,
+            vibrate = am.ringerMode != AudioManager.RINGER_MODE_NORMAL,
+            canGlobal = canGlobal,
+            favs = favs,
+            music = Island.lastMedia,
+            timerRunning = timerEnd > 0L,
+        )
+    }
+
+    override fun onPanel(code: Int) {
+        haptic(false)
+        extend()
+        when (code) {
+            PanelCode.CLOCK -> {
+                launch(Intent(AlarmClock.ACTION_SHOW_ALARMS))
+                collapse()
+            }
+            PanelCode.TORCH -> toggleTorch()
+            PanelCode.SHOT -> globalAfterCollapse(AccessibilityService.GLOBAL_ACTION_TAKE_SCREENSHOT, 550L)
+            PanelCode.LOCK -> globalAfterCollapse(AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN, 250L)
+            PanelCode.RECENTS -> globalAfterCollapse(AccessibilityService.GLOBAL_ACTION_RECENTS, 0L)
+            PanelCode.RINGER -> toggleRinger()
+            PanelCode.FAV_SETUP -> {
+                launch(Intent(ctx, AppsActivity::class.java).putExtra(AppsActivity.EXTRA_FAV, true))
+                collapse()
+            }
+            PanelCode.MUSIC_PLAY -> playLastMusic()
+            PanelCode.MUSIC_OPEN -> {
+                Island.lastMedia?.let { launchApp(it.pkg) }
+                collapse()
+            }
+            PanelCode.T1 -> startTimer(1)
+            PanelCode.T5 -> startTimer(5)
+            PanelCode.T10 -> startTimer(10)
+            PanelCode.T_CANCEL -> cancelTimer()
+            else -> if (code >= PanelCode.FAV0) {
+                lastPanel?.favs?.getOrNull(code - PanelCode.FAV0)?.let { launchApp(it.pkg) }
+                collapse()
+            }
+        }
+    }
+
+    private fun globalAfterCollapse(action: Int, delayMs: Long) {
+        if (!canGlobal) {
+            Toast.makeText(ctx, "Fitur ini butuh mode Aksesibilitas", Toast.LENGTH_SHORT).show()
+            return
+        }
+        collapse()
+        handler.postDelayed({ (ctx as? AccessibilityService)?.performGlobalAction(action) }, delayMs)
+    }
+
+    private fun findTorch(): String? = try {
+        cam.cameraIdList.firstOrNull { id ->
+            cam.getCameraCharacteristics(id).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+        }
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun toggleTorch() {
+        val id = torchId ?: return
+        try {
+            cam.setTorchMode(id, !torchOn)
+        } catch (_: Exception) {
+            Toast.makeText(ctx, "Senter sedang dipakai aplikasi lain", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun toggleRinger() {
+        try {
+            am.ringerMode = if (am.ringerMode == AudioManager.RINGER_MODE_NORMAL) {
+                AudioManager.RINGER_MODE_VIBRATE
+            } else {
+                AudioManager.RINGER_MODE_NORMAL
+            }
+        } catch (_: Exception) {
+            Toast.makeText(ctx, "Tidak bisa mengubah mode dering (Jangan Ganggu aktif?)", Toast.LENGTH_SHORT).show()
+        }
+        handler.postDelayed({ refreshPanel() }, 150L)
+    }
+
+    private fun playLastMusic() {
+        // tombol "play" dikirim ke pemutar terakhir; kalau tidak ada yang merespons, buka aplikasinya
+        try {
+            am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PLAY))
+            am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PLAY))
+        } catch (_: Exception) {
+        }
+        handler.removeCallbacks(musicFallback)
+        handler.postDelayed(musicFallback, 1500L)
+    }
+
+    private fun launch(i: Intent) {
+        try {
+            ctx.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun launchApp(pkg: String) {
+        ctx.packageManager.getLaunchIntentForPackage(pkg)?.let { launch(it) }
+    }
+
+    // ------------------------------------------------------------------ timer cepat
+
+    private fun startTimer(min: Int) {
+        timerMin = min
+        timerEnd = System.currentTimeMillis() + min * 60_000L
+        handler.removeCallbacks(timerDone)
+        handler.postDelayed(timerDone, min * 60_000L)
+        temp = null
+        onLive(
+            IslandContent(
+                kind = Kind.TIMER, icon = null, glyph = "⏱", title = "Timer $min menit",
+                text = "Timer cepat", key = TIMER_ID, accent = C_ORANGE,
+                chronoBase = timerEnd, countDown = true,
+                actions = listOf(IslandAction("Batal") { cancelTimer() }),
+            )
+        )
+    }
+
+    private fun cancelTimer() {
+        handler.removeCallbacks(timerDone)
+        timerEnd = 0L
+        removeLive(TIMER_ID)
+        refreshPanel()
+    }
+
+    private fun finishTimer() {
+        timerEnd = 0L
+        removeLive(TIMER_ID)
+        try {
+            vibrator?.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 300, 200, 300, 200, 300), -1))
+        } catch (_: Exception) {
+        }
+        try {
+            ringtone?.stop()
+            ringtone = RingtoneManager.getRingtone(ctx, RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM))
+            ringtone?.play()
+            handler.removeCallbacks(stopRingtone)
+            handler.postDelayed(stopRingtone, 8000L)
+        } catch (_: Exception) {
+        }
+        temp = null
+        showTemp(
+            IslandContent(
+                kind = Kind.TIMER, icon = null, glyph = "⏰", title = "Timer selesai",
+                text = "$timerMin menit sudah lewat", key = "timer-done", accent = C_ORANGE,
+                actions = listOf(IslandAction("Tutup") { ringtone?.stop() }),
+            ),
+            15_000L,
+        )
+    }
+
+    // ------------------------------------------------------------------ getar halus
+
+    private fun haptic(strong: Boolean) {
+        if (!Prefs.feature(ctx, Prefs.HAPTIC)) return
+        try {
+            val v = vibrator ?: return
+            if (Build.VERSION.SDK_INT >= 29) {
+                v.vibrate(VibrationEffect.createPredefined(if (strong) VibrationEffect.EFFECT_HEAVY_CLICK else VibrationEffect.EFFECT_TICK))
+            } else {
+                v.vibrate(VibrationEffect.createOneShot(if (strong) 25L else 8L, VibrationEffect.DEFAULT_AMPLITUDE))
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun extend() {
+        if (temp != null) {
+            handler.removeCallbacks(collapseRunnable)
+            handler.postDelayed(collapseRunnable, if (temp?.kind == Kind.PANEL) PANEL_MS else 5000L)
         }
     }
 
@@ -384,23 +660,44 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
     // ------------------------------------------------------------------ callback dari view
 
     override fun onIslandTap() {
-        if (view.mode == Mode.EXPANDED) {
-            (temp ?: top())?.onOpen?.invoke()
-            collapse()
-        } else if (view.mode == Mode.COMPACT) {
-            val t = top()
-            if (t != null) showTemp(t, 6000L)
+        when (view.mode) {
+            Mode.EXPANDED -> {
+                val t = temp
+                if (t?.kind == Kind.PANEL) {
+                    extend()
+                    return
+                }
+                (t ?: top())?.onOpen?.invoke()
+                collapse()
+            }
+            Mode.COMPACT -> {
+                val t = top()
+                if (t != null) showTemp(t, 6000L)
+            }
+            Mode.IDLE -> openPanel()
         }
     }
+
+    override fun onIslandLongPress() {
+        haptic(true)
+        when (Prefs.int(ctx, Prefs.LONG_ACTION)) {
+            1 -> if (canGlobal) {
+                handler.postDelayed({ (ctx as? AccessibilityService)?.performGlobalAction(AccessibilityService.GLOBAL_ACTION_TAKE_SCREENSHOT) }, 300L)
+            } else {
+                toggleTorch()
+            }
+            2 -> toggleTorch()
+            3 -> if (canGlobal) (ctx as? AccessibilityService)?.performGlobalAction(AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN)
+            4 -> openPanel()
+            else -> {}
+        }
+    }
+
+    override fun onIslandHaptic(strong: Boolean) = haptic(strong)
 
     override fun onIslandSwipeUp() = collapse()
 
-    override fun onIslandInteract() {
-        if (temp != null) {
-            handler.removeCallbacks(collapseRunnable)
-            handler.postDelayed(collapseRunnable, 5000L)
-        }
-    }
+    override fun onIslandInteract() = extend()
 
     override fun onIslandActionRun() = collapse()
 
@@ -465,5 +762,8 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
 
     companion object {
         const val MEDIA_ID = "media"
+        const val PANEL_ID = "panel"
+        const val TIMER_ID = "dhev-timer"
+        const val PANEL_MS = 8000L
     }
 }

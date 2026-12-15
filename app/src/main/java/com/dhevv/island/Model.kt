@@ -14,7 +14,7 @@ import android.graphics.drawable.Drawable
  * PROGRESS     : unduhan, upload, instalasi — notifikasi ongoing yang pakai progress bar
  * CHARGING / BATTERY / RINGER / DEVICE : event sistem
  */
-enum class Kind { NOTIFICATION, CALL, MEDIA, TIMER, PROGRESS, CHARGING, BATTERY, RINGER, DEVICE }
+enum class Kind { NOTIFICATION, CALL, MEDIA, TIMER, PROGRESS, CHARGING, BATTERY, RINGER, DEVICE, PANEL }
 
 val C_GREEN = Color.argb(255, 48, 209, 88)
 val C_ORANGE = Color.argb(255, 255, 159, 10)
@@ -63,6 +63,44 @@ class IslandContent(
     internal var since = 0L
 }
 
+/** Lagu terakhir yang diputar (untuk tombol "lanjutkan" di panel). */
+class LastMedia(val pkg: String, val title: String, val artist: String, val art: Bitmap?) {
+    val key: String get() = "$title|$artist"
+}
+
+class FavApp(val pkg: String, val label: String, val icon: Drawable?)
+
+/** Isi panel yang muncul saat island diketuk ketika sedang tidak dipakai. */
+class PanelState(
+    val battery: Int,
+    val charging: Boolean,
+    val alarm: String?,
+    val torch: Boolean,
+    val hasTorch: Boolean,
+    val vibrate: Boolean,
+    val canGlobal: Boolean,
+    val favs: List<FavApp>,
+    val music: LastMedia?,
+    val timerRunning: Boolean,
+)
+
+object PanelCode {
+    const val CLOCK = 1
+    const val TORCH = 2
+    const val SHOT = 3
+    const val LOCK = 4
+    const val RINGER = 5
+    const val RECENTS = 6
+    const val FAV_SETUP = 7
+    const val MUSIC_PLAY = 8
+    const val MUSIC_OPEN = 9
+    const val T1 = 10
+    const val T5 = 11
+    const val T10 = 12
+    const val T_CANCEL = 13
+    const val FAV0 = 100
+}
+
 /** Data balasan yang sedang ditulis di [ReplyActivity]. */
 class PendingReply(val to: String, val pi: PendingIntent, val inputs: Array<RemoteInput>)
 
@@ -71,4 +109,5 @@ object Island {
     var overlay: IslandOverlay? = null
     var a11yActive = false
     var pendingReply: PendingReply? = null
+    var lastMedia: LastMedia? = null
 }

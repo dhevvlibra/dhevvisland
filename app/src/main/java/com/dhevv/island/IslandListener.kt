@@ -9,6 +9,7 @@ import android.app.RemoteInput
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.ApplicationInfo
+import android.graphics.Bitmap
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.media.MediaMetadata
@@ -331,6 +332,7 @@ class IslandListener : NotificationListenerService() {
         val playing = st == PlaybackState.STATE_PLAYING
         val art = md?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
             ?: md?.getBitmap(MediaMetadata.METADATA_KEY_ART)
+        rememberMedia(c.packageName, title, artist, art)
         val icon: Drawable? = if (art != null) BitmapDrawable(resources, art) else loadAppIcon(null, c.packageName)
         val dur = md?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: -1L
         val tc = c.transportControls
@@ -368,6 +370,20 @@ class IslandListener : NotificationListenerService() {
             onSeek = { tc.seekTo(it) },
         )
         Island.overlay?.onMedia(content)
+    }
+
+    /** Simpan lagu terakhir (gambar dikecilkan) untuk tombol "lanjutkan" di panel. */
+    private fun rememberMedia(pkg: String, title: String, artist: String, art: Bitmap?) {
+        val last = Island.lastMedia
+        if (last != null && last.pkg == pkg && last.title == title && last.artist == artist) return
+        val small = try {
+            if (art == null) null
+            else if (art.width <= 160) art
+            else Bitmap.createScaledBitmap(art, 160, (160f * art.height / art.width).toInt().coerceAtLeast(1), true)
+        } catch (_: Exception) {
+            null
+        }
+        Island.lastMedia = LastMedia(pkg, title, artist, small)
     }
 
     // ------------------------------------------------------------------ util
