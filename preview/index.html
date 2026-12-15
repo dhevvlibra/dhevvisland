@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dhev Island – preview animasi v2</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #0b0b0f; color: #e8e8ee; font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  .wrap { max-width: 760px; margin: 0 auto; padding: 24px 16px 40px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  p.sub { margin: 0 0 18px; color: #9a9aa6; font-size: 13px; }
+  .stage { position: relative; height: 240px; border-radius: 22px; overflow: hidden;
+    background: radial-gradient(120% 140% at 20% 0%, #3b2f6b 0%, #1a2a52 45%, #0d1426 100%); }
+  canvas { position: absolute; inset: 0; display: block; touch-action: manipulation; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0 6px; align-items: center; }
+  button { background: #1c1c24; color: #fff; border: 1px solid #2c2c38; border-radius: 12px; padding: 10px 14px; font: inherit; cursor: pointer; }
+  button:active { transform: scale(.97); }
+  label { color: #b4b4bc; font-size: 13px; display: inline-flex; gap: 6px; align-items: center; }
+  .stats { margin-top: 10px; font-size: 13px; color: #30d158; font-variant-numeric: tabular-nums; min-height: 20px; }
+  .note { color: #8a8a96; font-size: 12.5px; margin-top: 10px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Dhev Island – preview animasi v2</h1>
+  <p class="sub">Digambar di canvas dengan rumus spring dan urutan gambar yang sama persis dengan kode Android. Tap island-nya juga bisa (tap saat musik terbuka = play/pause).</p>
+
+  <div class="stage" id="stage"><canvas id="cv"></canvas></div>
+
+  <div class="row">
+    <button data-k="notif">🔔 Notifikasi</button>
+    <button data-k="media" id="mediaBtn">🎵 Putar musik</button>
+    <button data-k="charge">⚡ Charging</button>
+    <button data-k="close">Tutup</button>
+  </div>
+  <div class="row">
+    <label><input type="checkbox" id="idle" checked> Pill saat idle</label>
+    <label><input type="checkbox" id="slow"> Slow-mo 5×</label>
+  </div>
+  <div class="stats" id="stats">FPS animasi: –</div>
+  <p class="note">Coba tekan Notifikasi dua kali cepat: isinya crossfade dengan denyut kecil. Angka FPS di sini diukur di browser ini; di tablet aplikasinya menampilkan angka sendiri lewat toast (aktifkan di pengaturan).</p>
+</div>
+
+<script>
+class Spring {
+  constructor(v, k, c, eps = 0.05) { this.v = v; this.t = v; this.vel = 0; this.k = k; this.c = c; this.eps = eps; }
+  get done() { return Math.abs(this.t - this.v) < this.eps && Math.abs(this.vel) < this.eps * 4; }
+  step(dt) {
+    let left = Math.min(dt, 0.05);
+    while (left > 0) {
+      const h = Math.min(left, 1 / 240);
+      this.vel += (-this.k * (this.v - this.t) - this.c * this.vel) * h;
+      this.v += this.vel * h;
+      left -= h;
+    }
+    if (this.done) { this.v = this.t; this.vel = 0; }
+  }
+  snap(x) { this.v = this.t = x; this.vel = 0; }
+}
+
+const $ = id => document.getElementById(id);
+const stage = $('stage'), cv = $('cv'), g = cv.getContext('2d');
+const FONT = 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+const TOP = 8, PILL_W = 110, PILL_H = 30, COMPACT_W = PILL_W + 110, COMPACT_H = Math.max(PILL_H + 6, 36);
+const GREEN = '48,209,88';
+let W = 0, H = 0, DPR = 1, expW = 380;
+
+const clamp01 = v => Math.max(0, Math.min(1, v));
+const smooth = (e0, e1, x) => { const t = clamp01((x - e0) / (e1 - e0)); return t * t * (3 - 2 * t); };
+const expHFor = c => !c ? 92 : c.kind === 'media' ? 136 : c.kind === 'charge' ? 76 : 92;
+const iconSize = k => k === 'media' ? 52 : 40;
+const showIdle = () => $('idle').checked;
+
+// ----- springs (nilai sama dengan IslandView.kt)
+const wS = new Spring(PILL_W, 300, 27), hS = new Spring(PILL_H, 300, 27);
+const eS = new Spring(0, 900, 60, .002), cS = new Spring(0, 900, 60, .002);
+const aS = new Spring(1, 700, 53, .002), vS = new Spring(1, 500, 45, .002), pS = new Spring(1, 600, 30, .0005);
+
+let mode = 'idle', expC = null, expPending = null, cmpC = null, phase = 0;
+let stat = { active: false, frames: 0, time: 0, worst: 0 };
+let notified = true, last = 0, running = false;
+let islandRect = null;
+const hit = {};
+
+const targetW = m => m === 'idle' ? (showIdle() ? PILL_W : PILL_W * .8) : m === 'compact' ? COMPACT_W : expW;
+const targetH = (m, c) => m === 'idle' ? (showIdle() ? PILL_H : PILL_H * .8) : m === 'compact' ? COMPACT_H : expHFor(c);
+
+function retarget() {
+  wS.t = targetW(mode); hS.t = targetH(mode, expPending || expC);
+  eS.t = mode === 'expanded' ? 1 : 0; cS.t = mode === 'compact' ? 1 : 0;
+  vS.t = (mode === 'idle' && !showIdle()) ? 0 : 1;
+  if (!stat.active) stat = { active: true, frames: 0, time: 0, worst: 0 };
+  notified = false; kick();
+}
+function setExpanded(c) {
+  const cur = expC, hidden = eS.v < .05;
+  if (!cur || hidden || (cur.kind === c.kind && cur.key === c.key)) {
+    expC = c; expPending = null; aS.t = 1; if (!cur || hidden) aS.snap(1);
+  } else { expPending = c; aS.t = 0; wS.vel += 200; hS.vel += 80; }
+}
+function show(m, c) {
+  mode = m;
+  if (c) { if (m === 'expanded') setExpanded(c); else if (m === 'compact') cmpC = c; }
+  retarget();
+}
+const settled = () => wS.done && hS.done && eS.done && cS.done && aS.done && vS.done && pS.done && !expPending;
+const busy = () => !settled() || (cmpC && cmpC.kind === 'media' && cmpC.playing && mode === 'compact');
+
+function tick(dt) {
+  for (const s of [wS, hS, eS, cS, aS, vS, pS]) s.step(dt);
+  phase += dt;
+  if (expPending && aS.v < .06) { expC = expPending; expPending = null; aS.t = 1; }
+  if (mode !== 'expanded' && !expPending && eS.done) expC = null;
+  if (mode !== 'compact' && cS.done) cmpC = null;
+}
+
+// ----- gambar
+function rr(x, y, w, h, r) {
+  r = Math.min(r, w / 2, h / 2);
+  g.beginPath(); g.moveTo(x + r, y);
+  g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r);
+  g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath();
+}
+function fitE(s, maxW) { while (s.length > 1 && g.measureText(s + '…').width > maxW) s = s.slice(0, -1); return s.replace(/\s+$/, '') + '…'; }
+function wrap(text, font, maxW, maxLines) {
+  g.font = font;
+  const out = []; let line = '';
+  for (const wd of text.split(/\s+/)) {
+    const t = line ? line + ' ' + wd : wd;
+    if (!line || g.measureText(t).width <= maxW) line = t; else { out.push(line); line = wd; }
+  }
+  if (line) out.push(line);
+  const cut = out.length > maxLines;
+  if (cut) out.length = maxLines;
+  return out.map((l, i) => (cut && i === maxLines - 1) || g.measureText(l).width > maxW ? fitE(l, maxW) : l);
+}
+function layout(c) {
+  if (c._w === expW) return;
+  const pad = 16, tw = expW - pad * 2 - iconSize(c.kind) - 12 - (c.kind === 'charge' ? 96 : 0);
+  c._title = wrap(c.title, `700 15px ${FONT}`, tw, 1);
+  c._text = wrap(c.text, `13px ${FONT}`, tw, c.kind === 'notif' ? 2 : 1);
+  c._w = expW;
+}
+function bolt(x, y, s, a) {
+  g.fillStyle = `rgba(${GREEN},${.22 * a})`; g.beginPath(); g.arc(x + s / 2, y + s / 2, s / 2, 0, Math.PI * 2); g.fill();
+  const u = s / 24; g.fillStyle = `rgba(${GREEN},${a})`; g.beginPath();
+  g.moveTo(x + 13.5 * u, y + 4 * u); g.lineTo(x + 7 * u, y + 13.5 * u); g.lineTo(x + 11.5 * u, y + 13.5 * u);
+  g.lineTo(x + 10.5 * u, y + 20 * u); g.lineTo(x + 17 * u, y + 10.5 * u); g.lineTo(x + 12.5 * u, y + 10.5 * u); g.closePath(); g.fill();
+}
+function icon(c, x, y, s, a) {
+  if (c.kind === 'charge') return bolt(x, y, s, a);
+  g.globalAlpha = a; rr(x, y, s, s, s * .26); g.fillStyle = c.color; g.fill();
+  g.fillStyle = '#fff'; g.font = `700 ${s * .5}px ${FONT}`; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillText(c.glyph, x + s / 2, y + s / 2 + 1); g.textAlign = 'left'; g.textBaseline = 'alphabetic'; g.globalAlpha = 1;
+}
+function eq(rightX, cy, playing, a) {
+  const bw = 3, gap = 2.5; g.fillStyle = `rgba(${GREEN},${a})`;
+  for (let i = 0; i < 4; i++) {
+    const x = rightX - (4 - i) * bw - (3 - i) * gap;
+    const amp = playing ? .5 + .5 * Math.sin(phase * (7 + i * 2.1) + i * 1.7) : .15;
+    const bh = 4 + 12 * amp; rr(x, cy - bh / 2, bw, bh, bw / 2); g.fill();
+  }
+}
+function drawCompact(c, left, w, h, a) {
+  const cy = Math.min(h, COMPACT_H) / 2, base = 22, sz = base * (.78 + .22 * a);
+  icon(c, left + 12 + (base - sz) / 2, cy - sz / 2, sz, a);
+  const right = left + w;
+  if (c.kind === 'media') eq(right - 14, cy, c.playing, a);
+  if (c.kind === 'charge') { g.fillStyle = `rgba(${GREEN},${a})`; g.font = `700 14px ${FONT}`; g.textAlign = 'right'; g.fillText(c.text, right - 14, cy + 5); g.textAlign = 'left'; }
+}
+function controls(c, cx, cy, a) {
+  const s = 11, gap = 64, px = cx - gap, nx = cx + gap;
+  g.fillStyle = `rgba(255,255,255,${a})`; g.beginPath();
+  g.moveTo(px + s, cy - s); g.lineTo(px, cy); g.lineTo(px + s, cy + s); g.closePath();
+  g.moveTo(px, cy - s); g.lineTo(px - s, cy); g.lineTo(px, cy + s); g.closePath();
+  g.moveTo(nx - s, cy - s); g.lineTo(nx, cy); g.lineTo(nx - s, cy + s); g.closePath();
+  g.moveTo(nx, cy - s); g.lineTo(nx + s, cy); g.lineTo(nx, cy + s); g.closePath(); g.fill();
+  if (c.playing) { const bw = s * .62; rr(cx - s * .95, cy - s, bw, 2 * s, 1.5); g.fill(); rr(cx + s * .95 - bw, cy - s, bw, 2 * s, 1.5); g.fill(); }
+  else { g.beginPath(); g.moveTo(cx - s * .8, cy - s * 1.15); g.lineTo(cx + s * 1.1, cy); g.lineTo(cx - s * .8, cy + s * 1.15); g.closePath(); g.fill(); }
+  const half = 26;
+  hit.prev = [px - half, cy - half, px + half, cy + half];
+  hit.play = [cx - half, cy - half, cx + half, cy + half];
+  hit.next = [nx - half, cy - half, nx + half, cy + half];
+}
+function drawExpanded(c, cx, a) {
+  layout(c);
+  const l0 = cx - expW / 2, pad = 16, isz = iconSize(c.kind), tx = l0 + pad + isz + 12;
+  icon(c, l0 + pad, pad, isz, a);
+  g.textBaseline = 'top';
+  g.fillStyle = `rgba(255,255,255,${a})`; g.font = `700 15px ${FONT}`;
+  c._title.forEach((l, i) => g.fillText(l, tx, pad - 1 + i * 19));
+  g.fillStyle = `rgba(180,180,188,${a})`; g.font = `13px ${FONT}`;
+  c._text.forEach((l, i) => g.fillText(l, tx, pad + 21 + i * 16));
+  g.textBaseline = 'alphabetic';
+  if (c.kind === 'media') controls(c, cx, pad + isz + 32, a);
+  if (c.kind === 'charge') {
+    const rx = l0 + expW - pad, cy = pad + isz / 2;
+    g.fillStyle = `rgba(255,255,255,${.18 * a})`; rr(rx - 80, cy - 4, 80, 8, 4); g.fill();
+    g.fillStyle = `rgba(${GREEN},${a})`; rr(rx - 80, cy - 4, Math.max(80 * c.progress, 8), 8, 4); g.fill();
+  }
+}
+function draw() {
+  g.setTransform(DPR, 0, 0, DPR, 0, 0); g.clearRect(0, 0, W, H);
+  const vis = clamp01(vS.v), w = Math.max(wS.v, 0), h = Math.max(hS.v, 0);
+  if (vis < .01 || w < 1 || h < 1) { islandRect = null; return; }
+  const cx = W / 2, left = cx - w / 2, r = Math.min(h / 2, 34), ps = pS.v;
+  islandRect = [left, TOP, left + w, TOP + h];
+  g.save(); g.translate(0, TOP); g.translate(cx, 0); g.scale(ps, ps); g.translate(-cx, 0);
+  rr(left, 0, w, h, r); g.fillStyle = `rgba(0,0,0,${vis})`; g.fill();
+  g.lineWidth = .75; g.strokeStyle = `rgba(255,255,255,${.19 * vis})`; g.stroke();
+  g.beginPath(); g.rect(left, 0, w, h); g.clip();
+  if (cmpC) { const a = clamp01(cS.v) * smooth(COMPACT_W * .62, COMPACT_W * .96, w) * vis; if (a > .01) drawCompact(cmpC, left, w, h, a); }
+  if (expC) {
+    const eh = expHFor(expC), pe = (h - COMPACT_H) / Math.max(eh - COMPACT_H, 1);
+    const a = clamp01(eS.v) * smooth(.55, .97, pe) * clamp01(aS.v) * vis;
+    if (a > .01) {
+      const pc = Math.max(0, Math.min(pe, 1.05)), s = Math.max(.6, Math.min(.88 + .12 * pc, (w - 6) / expW));
+      g.save(); g.translate(0, -6 * (1 - Math.min(pc, 1))); g.translate(cx, 0); g.scale(s, s); g.translate(-cx, 0);
+      drawExpanded(expC, cx, a); g.restore();
+    }
+  }
+  g.restore();
+}
+
+// ----- frame loop + FPS
+function frame(now) {
+  let dt;
+  if (!last) dt = 1 / 60;
+  else { dt = (now - last) / 1000; if (stat.active) { stat.frames++; stat.time += dt; stat.worst = Math.max(stat.worst, dt); } }
+  last = now;
+  tick(dt / ($('slow').checked ? 5 : 1)); draw();
+  const done = settled();
+  if (done && !notified) {
+    notified = true;
+    if (stat.active) {
+      stat.active = false;
+      if (stat.frames >= 5) $('stats').textContent = `FPS animasi terakhir: ${(stat.frames / stat.time).toFixed(0)} fps rata-rata · frame terlama ${(stat.worst * 1000).toFixed(1)} ms`;
+    }
+  } else if (!done) notified = false;
+  if (busy()) requestAnimationFrame(frame); else { running = false; last = 0; }
+}
+function kick() { if (!running) { running = true; last = 0; requestAnimationFrame(frame); } }
+
+// ----- "otak" island (sama dengan IslandOverlay.kt)
+let media = null, temp = null, timer = null, nIdx = 0;
+const NOTIFS = [
+  { kind: 'notif', title: 'Nizan', text: 'Bro, jadi nonton Persib malam ini? Aku udah booking tempat di depan layar besar.', color: '#25d366', glyph: 'W' },
+  { kind: 'notif', title: 'Leya', text: 'Jangan lupa bawa jaket ya, katanya nanti hujan.', color: '#2aa3ff', glyph: 'T' },
+];
+const CHARGE = { kind: 'charge', title: 'Mengisi daya', text: '62%', key: 'charging', progress: .62 };
+function showRest() { if (media) show('compact', media); else show('idle', null); }
+function showTemp(c, ms) { temp = c; clearTimeout(timer); show('expanded', c); timer = setTimeout(() => { temp = null; showRest(); }, ms); }
+function collapse() { clearTimeout(timer); temp = null; showRest(); }
+
+document.querySelectorAll('button[data-k]').forEach(b => b.onclick = () => {
+  const k = b.dataset.k;
+  if (k === 'notif') { const n = NOTIFS[nIdx++ % NOTIFS.length]; showTemp({ ...n, key: 'n' + Date.now() }, 4500); }
+  else if (k === 'charge') showTemp(CHARGE, 3500);
+  else if (k === 'close') collapse();
+  else if (k === 'media') {
+    if (!media) { media = { kind: 'media', title: 'Lagu Contoh', text: 'Artis Keren', color: '#ff5d8f', glyph: '♪', key: 'song1', playing: true }; showTemp(media, 3500); b.textContent = '⏹ Stop musik'; }
+    else { media = null; b.textContent = '🎵 Putar musik'; if (temp && temp.kind === 'media') collapse(); else if (!temp) showRest(); }
+  }
+});
+$('idle').onchange = () => { if (!temp) showRest(); else retarget(); };
+
+const inR = (r, x, y, m = 0) => r && x >= r[0] - m && x <= r[2] + m && y >= r[1] - m && y <= r[3] + m;
+let down = null;
+cv.addEventListener('pointerdown', e => {
+  const x = e.offsetX, y = e.offsetY;
+  if (!inR(islandRect, x, y, 8)) { down = null; return; }
+  down = { x, y }; pS.t = .965; notified = false; kick();
+});
+cv.addEventListener('pointerup', e => {
+  pS.t = 1; kick();
+  if (!down) return;
+  const x = e.offsetX, y = e.offsetY, dx = x - down.x, dy = y - down.y; down = null;
+  if (dy < -18 && Math.abs(dy) > Math.abs(dx)) return collapse();
+  if (Math.abs(dx) > 8 || Math.abs(dy) > 8) return;
+  const ly = y - TOP;
+  if (mode === 'expanded' && expC && expC.kind === 'media' && media) {
+    if (inR(hit.play, x, ly)) { media = { ...media, playing: !media.playing }; temp = media; show('expanded', media); clearTimeout(timer); timer = setTimeout(collapse, 5000); return; }
+    if (inR(hit.prev, x, ly) || inR(hit.next, x, ly)) { clearTimeout(timer); timer = setTimeout(collapse, 5000); return; }
+  }
+  if (mode === 'expanded') collapse();
+  else if (mode === 'compact' && media) showTemp(media, 6000);
+});
+cv.addEventListener('pointercancel', () => { down = null; pS.t = 1; kick(); });
+
+function resize() {
+  DPR = window.devicePixelRatio || 1; W = stage.clientWidth; H = stage.clientHeight;
+  cv.width = Math.round(W * DPR); cv.height = Math.round(H * DPR);
+  expW = Math.min(380, W - 32);
+  retarget(); draw();
+}
+addEventListener('resize', resize);
+resize();
+wS.snap(PILL_W); hS.snap(PILL_H); draw();
+</script>
+</body>
+</html>
