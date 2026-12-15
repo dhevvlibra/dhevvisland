@@ -44,6 +44,7 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
     private var deferring = false
     private var token = 0
     private var highRefresh = false
+    private var blurOn = false
     private var bestModeId = 0
     private var bestRate = 0f
     private var screenW = 0
@@ -261,6 +262,7 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
     private fun present(mode: Mode, c: IslandContent?) {
         if (!attached) return
         updateTouch(mode, c)
+        setBlur(mode == Mode.EXPANDED)
 
         if (mode == Mode.EXPANDED && !big) {
             // Mode cadangan: besarkan window dulu, animasi mulai SETELAH window selesai berubah ukuran.
@@ -313,6 +315,38 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
         tlp.flags = flags
         tlp.y = y
         update(touchView, tlp)
+    }
+
+    // ------------------------------------------------------------------ blur layar
+
+    /**
+     * Blur seluruh layar di belakang island saat terbuka (Android 12+, kalau HP mendukung blur
+     * dan tidak sedang hemat baterai). Dipasangkan dengan peredupan tipis seperti contoh resmi Android;
+     * munculnya di-fade oleh sistem.
+     */
+    private fun setBlur(on: Boolean) {
+        if (!attached) return
+        val strength = Prefs.int(ctx, Prefs.BLUR).coerceIn(0, 100)
+        val want = on && strength > 0 && Build.VERSION.SDK_INT >= 31 && blurSupported()
+        if (want == blurOn) return
+        blurOn = want
+        val flags = WindowManager.LayoutParams.FLAG_BLUR_BEHIND or WindowManager.LayoutParams.FLAG_DIM_BEHIND
+        if (want) {
+            lp.flags = lp.flags or flags
+            lp.dimAmount = 0.04f + 0.10f * strength / 100f
+            if (Build.VERSION.SDK_INT >= 31) lp.blurBehindRadius = (dp(40f) * strength / 100f).toInt().coerceAtLeast(1)
+        } else {
+            lp.flags = lp.flags and flags.inv()
+            lp.dimAmount = 0f
+            if (Build.VERSION.SDK_INT >= 31) lp.blurBehindRadius = 0
+        }
+        update(view, lp)
+    }
+
+    private fun blurSupported(): Boolean = try {
+        Build.VERSION.SDK_INT >= 31 && wm.isCrossWindowBlurEnabled
+    } catch (_: Exception) {
+        false
     }
 
     // ------------------------------------------------------------------ refresh rate

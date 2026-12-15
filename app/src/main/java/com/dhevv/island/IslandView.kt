@@ -76,15 +76,16 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
     private var compactH = 0f
     private var expW = 0f
     private var showIdle = true
+    private var shadow = 0.6f
 
     val smallW: Int get() = (pillW + dp(156f) + dp(24f)).toInt()
-    val smallH: Int get() = (compactH + dp(14f)).toInt()
+    val smallH: Int get() = (compactH + dp(24f)).toInt()
     val bigW: Int
         get() {
-            val w = expW + dp(40f)
+            val w = expW + dp(60f) // ruang untuk overshoot + bayangan
             return (if (screenW > 0f) min(w, screenW) else w).toInt()
         }
-    val bigH: Int get() = (dp(MAX_EXP_H) + dp(24f)).toInt()
+    val bigH: Int get() = (dp(MAX_EXP_H) + dp(40f)).toInt()
 
     // ---------- spring ----------
     private val wS = Spring(0f, 300f, 27f, 0.05f)
@@ -102,6 +103,7 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
         strokeWidth = dp(0.75f)
     }
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = dp(2.5f)
@@ -249,6 +251,7 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
         pillW = dp(Prefs.int(c, Prefs.PILL_W).toFloat())
         pillH = dp(Prefs.int(c, Prefs.PILL_H).toFloat())
         showIdle = Prefs.bool(c, Prefs.SHOW_IDLE, true)
+        shadow = Prefs.int(c, Prefs.SHADOW) / 100f
         compactH = max(pillH + dp(6f), dp(36f))
 
         val sw = if (screenW > 0f) screenW else resources.displayMetrics.widthPixels.toFloat()
@@ -529,6 +532,7 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
         canvas.save()
         val ps = pS.value
         canvas.scale(ps, ps, cx, 0f)
+        drawHalo(canvas, left, w, h, r, vis)
         setA(bg, Color.BLACK, vis)
         setA(stroke, STROKE, vis)
         canvas.drawRoundRect(islandRect, r, r, bg)
@@ -560,6 +564,23 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
             }
         }
         canvas.restore()
+    }
+
+    /**
+     * Bayangan lembut di sekeliling island: beberapa lapis rounded-rect transparan yang menumpuk,
+     * jadi makin dekat island makin gelap. Jauh lebih ringan daripada blur bayangan sungguhan,
+     * dan ikut membesar/mengecil bersama spring island.
+     */
+    private fun drawHalo(canvas: Canvas, left: Float, w: Float, h: Float, r: Float, vis: Float) {
+        val strength = shadow * vis * (eS.value.coerceIn(0f, 1f) + 0.35f * cS.value.coerceIn(0f, 1f)).coerceAtMost(1f)
+        if (strength < 0.01f) return
+        setA(haloPaint, Color.BLACK, 0.11f * strength)
+        val step = dp(3f)
+        for (i in 1..HALO_LAYERS) {
+            val g = step * i
+            rect2.set(left - g, 0f, left + w + g, h + g)
+            canvas.drawRoundRect(rect2, r + g, r + g, haloPaint)
+        }
     }
 
     private fun drawCompact(canvas: Canvas, c: IslandContent, left: Float, w: Float, h: Float, a: Float) {
@@ -926,5 +947,6 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
 
     private companion object {
         const val MAX_EXP_H = 160f
+        const val HALO_LAYERS = 7
     }
 }

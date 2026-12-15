@@ -120,6 +120,12 @@ class MainActivity : Activity() {
         root.addView(label("Lebar saat island terbuka, dalam persen lebar layar. Otomatis pindah saat tablet diputar."))
         root.addView(slider("Lebar terbuka – potret", Prefs.EXP_PORT, 40, 95, "%") { test("notif") })
         root.addView(slider("Lebar terbuka – lanskap", Prefs.EXP_LAND, 25, 80, "%") { test("notif") })
+        root.addView(header("EFEK"))
+        root.addView(label("Blur: layar di belakang jadi buram halus saat island terbuka (Android 12+, mati otomatis saat hemat baterai). 0 = mati."))
+        root.addView(slider("Blur latar saat terbuka", Prefs.BLUR, 0, 100, "%") { test("notif") })
+        root.addView(slider("Bayangan di sekitar island", Prefs.SHADOW, 0, 100, "%") { test("notif") })
+        root.addView(label(blurStatus()))
+        root.addView(header("LAINNYA"))
         root.addView(slider("Lama notifikasi tampil", Prefs.NOTIF_SEC, 2, 15, " detik"))
         root.addView(toggle("Tampilkan pill hitam saat idle", Prefs.SHOW_IDLE, true, applyLive = true))
         root.addView(slider("Jarak dari atas", Prefs.TOP, 0, 80, " dp"))
@@ -261,6 +267,15 @@ class MainActivity : Activity() {
                 )
             )
         }
+    }
+
+    private fun blurStatus(): String {
+        val ok = Build.VERSION.SDK_INT >= 31 && try {
+            windowManager.isCrossWindowBlurEnabled
+        } catch (_: Exception) {
+            false
+        }
+        return if (ok) "✓ Tablet ini mendukung blur sekarang." else "✗ Blur sedang tidak tersedia (hemat baterai aktif atau perangkat tidak mendukung). Bayangan tetap jalan."
     }
 
     private fun tick(ok: Boolean) = if (ok) "✓" else "✗"

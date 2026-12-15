@@ -10,6 +10,8 @@ object Prefs {
     const val EXP_PORT = "expPort"   // lebar terbuka saat potret, % lebar layar
     const val EXP_LAND = "expLand"   // lebar terbuka saat lanskap, % lebar layar
     const val NOTIF_SEC = "notifSec"
+    const val SHADOW = "shadow"       // bayangan di sekitar island, 0..100
+    const val BLUR = "blur"           // blur layar di belakang saat terbuka, 0..100 (0 = mati)
 
     // umum
     const val SHOW_IDLE = "showIdle"
@@ -32,6 +34,7 @@ object Prefs {
     private val defInt = mapOf(
         TOP to 6, PILL_W to 110, PILL_H to 30,
         EXP_PORT to 58, EXP_LAND to 44, NOTIF_SEC to 5,
+        SHADOW to 60, BLUR to 50,
     )
 
     private fun sp(c: Context) = c.getSharedPreferences("island", Context.MODE_PRIVATE)
