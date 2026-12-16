@@ -996,8 +996,8 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
             )
             btnRim[i] = LinearGradient(
                 0f, 0f, 0f, h,
-                intArrayOf(Color.argb(80, 255, 255, 255), Color.argb(18, 255, 255, 255), Color.argb(210, Color.red(acc), Color.green(acc), Color.blue(acc))),
-                floatArrayOf(0f, 0.6f, 1f), Shader.TileMode.CLAMP,
+                intArrayOf(Color.argb(70, 255, 255, 255), Color.argb(14, 255, 255, 255), Color.argb(14, 255, 255, 255), Color.argb(190, Color.red(acc), Color.green(acc), Color.blue(acc))),
+                floatArrayOf(0f, 0.45f, 0.72f, 1f), Shader.TileMode.CLAMP,
             )
         }
         bmpCache.clear()
@@ -1166,7 +1166,7 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
         setA(iconPaint, iconColor, ea)
         setA(iconFill, iconColor, ea)
         val type = if (i == 3 && active) 5 else i
-        drawLineIcon(canvas, type, w / 2f, h / 2f, U(58f))
+        drawLineIcon(canvas, type, w / 2f, h / 2f, U(68f))
         canvas.restore()
     }
 
