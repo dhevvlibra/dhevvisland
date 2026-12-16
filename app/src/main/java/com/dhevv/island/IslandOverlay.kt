@@ -76,6 +76,7 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
     private var torchId: String? = null
     private var torchOn = false
     private var lastPanel: PanelState? = null
+    private val likedKeys = HashSet<String>()
     private var timerEnd = 0L
     private var timerMin = 0
     private var ringtone: Ringtone? = null
@@ -248,6 +249,10 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
         }
         lives[c.id] = c
         val t = temp
+        if (t?.kind == Kind.PANEL && c.kind == Kind.MEDIA) {
+            refreshPanel()
+            return
+        }
         when {
             c.expandOnStart && (old == null || old.key != c.key) && t?.kind != Kind.CALL -> showTemp(c, 3500L)
             t != null && t.id == c.id -> {
@@ -276,6 +281,8 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
             collapse()
         } else if (had && t == null) {
             showRest()
+        } else if (had && t?.kind == Kind.PANEL) {
+            refreshPanel()
         }
     }
 
@@ -285,7 +292,7 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
         if (!attached) return
         val p = buildPanel()
         lastPanel = p
-        view.setPanel(p)
+        view.setPanel(p, resetPage = true)
         showTemp(panelContent, PANEL_MS)
     }
 
@@ -329,6 +336,9 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
             favs = favs,
             music = Island.lastMedia,
             timerRunning = timerEnd > 0L,
+            media = lives[MEDIA_ID],
+            liked = lives[MEDIA_ID]?.let { likedKeys.contains(it.key) } ?: false,
+            timerEnd = timerEnd,
         )
     }
 
@@ -344,12 +354,32 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
             PanelCode.SHOT -> globalAfterCollapse(AccessibilityService.GLOBAL_ACTION_TAKE_SCREENSHOT, 550L)
             PanelCode.LOCK -> globalAfterCollapse(AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN, 250L)
             PanelCode.RECENTS -> globalAfterCollapse(AccessibilityService.GLOBAL_ACTION_RECENTS, 0L)
+            PanelCode.CALENDAR -> {
+                launch(Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_CALENDAR))
+                collapse()
+            }
+            PanelCode.SETTINGS -> {
+                launch(Intent(ctx, MainActivity::class.java))
+                collapse()
+            }
+            PanelCode.M_TOGGLE -> {
+                val m = lives[MEDIA_ID]
+                if (m?.onToggle != null) m.onToggle.invoke() else playLastMusic()
+            }
+            PanelCode.M_PREV -> {
+                val m = lives[MEDIA_ID]
+                if (m?.onPrev != null) m.onPrev.invoke() else mediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+            }
+            PanelCode.M_NEXT -> {
+                val m = lives[MEDIA_ID]
+                if (m?.onNext != null) m.onNext.invoke() else mediaKey(KeyEvent.KEYCODE_MEDIA_NEXT)
+            }
+            PanelCode.M_LIKE -> likeCurrent()
             PanelCode.RINGER -> toggleRinger()
             PanelCode.FAV_SETUP -> {
                 launch(Intent(ctx, AppsActivity::class.java).putExtra(AppsActivity.EXTRA_FAV, true))
                 collapse()
             }
-            PanelCode.MUSIC_PLAY -> playLastMusic()
             PanelCode.MUSIC_OPEN -> {
                 Island.lastMedia?.let { launchApp(it.pkg) }
                 collapse()
@@ -402,6 +432,36 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
             Toast.makeText(ctx, "Tidak bisa mengubah mode dering (Jangan Ganggu aktif?)", Toast.LENGTH_SHORT).show()
         }
         handler.postDelayed({ refreshPanel() }, 150L)
+    }
+
+    override fun onPanelSeek(fraction: Float) {
+        extend()
+        val m = lives[MEDIA_ID] ?: return
+        if (m.mediaDur > 0L) m.onSeek?.invoke((fraction * m.mediaDur).toLong())
+    }
+
+    private fun mediaKey(code: Int) {
+        try {
+            am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
+            am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
+        } catch (_: Exception) {
+        }
+    }
+
+    /** ♡: pakai tombol "suka" bawaan pemutar musik (kalau pemutarnya menyediakannya). */
+    private fun likeCurrent() {
+        val m = lives[MEDIA_ID]
+        if (m == null) {
+            Toast.makeText(ctx, "Putar lagu dulu", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val ok = m.onLike?.invoke() ?: false
+        if (ok) {
+            if (!likedKeys.add(m.key)) likedKeys.remove(m.key)
+            refreshPanel()
+        } else {
+            Toast.makeText(ctx, "Aplikasi musik ini tidak menyediakan tombol suka", Toast.LENGTH_SHORT).show()
+        }
     }
 
     private fun playLastMusic() {
@@ -672,7 +732,7 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
             }
             Mode.COMPACT -> {
                 val t = top()
-                if (t != null) showTemp(t, 6000L)
+                if (t?.kind == Kind.MEDIA) openPanel() else if (t != null) showTemp(t, 6000L)
             }
             Mode.IDLE -> openPanel()
         }

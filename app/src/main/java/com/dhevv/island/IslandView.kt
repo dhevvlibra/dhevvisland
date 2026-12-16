@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapShader
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
@@ -62,6 +63,7 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
         fun onIslandLongPress()
         fun onIslandHaptic(strong: Boolean)
         fun onPanel(code: Int)
+        fun onPanelSeek(fraction: Float)
     }
 
     var mode = Mode.IDLE
@@ -88,10 +90,10 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
     val smallH: Int get() = (compactH + dp(24f)).toInt()
     val bigW: Int
         get() {
-            val w = expW + dp(60f) // ruang untuk overshoot + bayangan
+            val w = max(expW, panelW) + dp(60f) // ruang untuk overshoot + bayangan
             return (if (screenW > 0f) min(w, screenW) else w).toInt()
         }
-    val bigH: Int get() = (dp(MAX_EXP_H) + dp(40f)).toInt()
+    val bigH: Int get() = (max(dp(MAX_EXP_H), panelH()) + dp(40f)).toInt()
 
     // ---------- spring ----------
     private val wS = Spring(0f, 300f, 27f, 0.05f)
@@ -163,45 +165,74 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
     private var actionCount = 0
     private var actionLabels: List<String> = emptyList()
     // ---------- panel ----------
+    // Layout panel mengikuti desain 1500 x 405 "px desain"; uPx = berapa px layar per px desain.
     private var panel: PanelState? = null
-    private val favBmps = HashMap<String, Bitmap?>()
-    private var musicBmp: Bitmap? = null
-    private var musicKey = ""
+    private var panelW = 0f
+    private var uPx = 0.5f
+    private val pageS = Spring(0f, 380f, 36f, 0.002f)   // geser halaman panel (0 / 1)
+    private val tS = Spring(0f, 420f, 41f, 0.002f)      // bentuk "tab + panel"
+    private val bmpCache = HashMap<String, Bitmap?>()
+    private var artBmp: Bitmap? = null
+    private var artKey = "\u0000"
     private var musicTitle = ""
     private var musicArtist = ""
-    private var panelInfo = ""
-    private val panelHits = Array(24) { RectF() }
-    private val panelCodes = IntArray(24)
+    private var pctStr = ""
+    private var alarmStr = ""
+    private val panelHits = Array(32) { RectF() }
+    private val panelCodes = IntArray(32)
     private var panelCount = 0
+    private val panelSeek = RectF()
     private val clockFmt = SimpleDateFormat("HH:mm", Locale.US)
-    private val dateFmt = SimpleDateFormat("EEEE, d MMM", Locale("id", "ID"))
+    private val dateFmt = SimpleDateFormat("EEE, d MMMM", Locale("id", "ID"))
     private var clockMin = Long.MIN_VALUE
     private var clockStr = ""
     private var dateStr = ""
     private val clockPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-        textSize = sp(34f)
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
     }
-    private val datePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-        textSize = sp(14f)
+    private val datePaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
+    private val pctPaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
+    private val mTitlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        textAlign = Paint.Align.RIGHT
     }
-    private val infoPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-        textSize = sp(13f)
-        textAlign = Paint.Align.RIGHT
-    }
+    private val mArtistPaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
     private val labelPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-        textSize = sp(13f)
-    }
-    private val musicTitlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-        textSize = sp(14f)
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
     }
-    private val musicArtistPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-        textSize = sp(12f)
+    private val chipPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        textAlign = Paint.Align.CENTER
     }
-    private val playPath = Path()
+    private val bigTimerPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+    }
+    private val divPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val cardStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    private val iconFill = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val btnFill = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val btnStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val btnNormal = arrayOfNulls<Shader>(5)
+    private val btnActive = arrayOfNulls<Shader>(5)
+    private val btnRim = arrayOfNulls<Shader>(5)
+    private val btnAccents = intArrayOf(
+        Color.rgb(255, 150, 40),  // senter
+        Color.rgb(150, 110, 255), // kamera / screenshot
+        Color.rgb(150, 160, 175), // kunci
+        Color.rgb(255, 160, 50),  // lonceng
+        Color.rgb(255, 140, 40),  // kalender
+    )
+    private val ip = Path()
+    private val shapePath = Path()
+    private val pathA = Path()
+    private val pathB = Path()
+    private val rectU = RectF()
+    private val bodyRect = RectF()
+    private val tabRect = RectF()
 
     private var titleLayout: StaticLayout? = null
     private var textLayout: StaticLayout? = null
@@ -320,8 +351,8 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
         val maxW = sw - dp(24f)
         expW = (sw * pct).coerceIn(min(dp(340f), maxW), maxW)
 
+        layoutPanel(sw)
         expC?.let { buildLayouts(it) }
-        layoutPanelText()
         retarget()
         if (!initialized) {
             initialized = true
@@ -336,7 +367,7 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
     fun targetW(m: Mode, c: IslandContent?): Float = when (m) {
         Mode.IDLE -> if (showIdle) pillW else pillW * 0.8f
         Mode.COMPACT -> compactWFor(c)
-        Mode.EXPANDED -> expW
+        Mode.EXPANDED -> expWFor(c)
     }
 
     fun targetH(m: Mode, c: IslandContent?): Float = when (m) {
@@ -388,10 +419,9 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
     private fun compactWFor(c: IslandContent?): Float =
         pillW + dp(if (c != null && isChrono(c.kind)) 156f else 110f)
 
-    private fun baseHFor(c: IslandContent?): Float = dp(
+    private fun baseHFor(c: IslandContent?): Float = if (c?.kind == Kind.PANEL) panelH() else dp(
         when (c?.kind) {
             Kind.MEDIA -> 156f
-            Kind.PANEL -> PANEL_H
             Kind.NOTIFICATION, null -> 92f
             Kind.PROGRESS -> 96f
             else -> 76f
@@ -436,6 +466,7 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
         eS.target = if (mode == Mode.EXPANDED) 1f else 0f
         cS.target = if (mode == Mode.COMPACT) 1f else 0f
         vS.target = if (mode == Mode.IDLE && !showIdle) 0f else 1f
+        tS.target = if (mode == Mode.EXPANDED && (expPending ?: expC)?.kind == Kind.PANEL) 1f else 0f
         if (!statActive) {
             statActive = true
             statFrames = 0
@@ -460,7 +491,8 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
 
     private fun springsSettled() =
         wS.isSettled && hS.isSettled && eS.isSettled && cS.isSettled &&
-            aS.isSettled && vS.isSettled && pX.isSettled && pY.isSettled && expPending == null
+            aS.isSettled && vS.isSettled && pX.isSettled && pY.isSettled &&
+            pageS.isSettled && tS.isSettled && expPending == null
 
     private fun busy(): Boolean {
         if (!springsSettled()) return true
@@ -471,6 +503,8 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
         if (mode == Mode.EXPANDED) {
             val c = expC
             if (c != null && c.kind == Kind.MEDIA && c.playing && c.mediaDur > 0) return true
+            val pm = panel?.media
+            if (c != null && c.kind == Kind.PANEL && pm != null && pm.playing && pm.mediaDur > 0 && pageS.value < 0.5f) return true
         }
         return false
     }
@@ -502,6 +536,8 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
         vS.step(dt)
         pX.step(dt)
         pY.step(dt)
+        pageS.step(dt)
+        tS.step(dt)
         phase += dt
         if (phase > 1000f) phase = 0f
 
@@ -606,15 +642,34 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
         val cx = width / 2f
         val left = cx - w / 2f
         islandRect.set(left, 0f, left + w, h)
-        val r = min(h / 2f, dp(34f))
+        val tsv = tS.value.coerceIn(0f, 1f)
+        val bodyTop = min(tsv * panelTop(), max(h - pillH, 0f))
+        val bodyH = h - bodyTop
+        val r = min(bodyH / 2f, dp(34f) + (max(U(90f), dp(34f)) - dp(34f)) * tsv)
 
         canvas.save()
         canvas.scale(pX.value, pY.value, cx, 0f)
-        drawHalo(canvas, left, w, h, r, vis)
+        drawHalo(canvas, left, bodyTop, w, h, r, vis)
         setA(bg, Color.BLACK, vis)
         setA(stroke, STROKE, vis)
-        canvas.drawRoundRect(islandRect, r, r, bg)
-        canvas.drawRoundRect(islandRect, r, r, stroke)
+        if (bodyTop > 0.5f) {
+            // panel: "tab" seukuran pill di atas, badan panel tumbuh dari bawahnya
+            bodyRect.set(left, bodyTop, left + w, h)
+            tabRect.set(cx - pillW / 2f, 0f, cx + pillW / 2f, pillH)
+            pathA.reset()
+            pathA.addRoundRect(bodyRect, r, r, Path.Direction.CW)
+            pathB.reset()
+            pathB.addRoundRect(tabRect, pillH / 2f, pillH / 2f, Path.Direction.CW)
+            shapePath.op(pathA, pathB, Path.Op.UNION)
+            canvas.drawPath(shapePath, bg)
+            canvas.drawPath(shapePath, stroke)
+            setA(fill, Color.WHITE, vis * tsv * 0.9f)
+            rect2.set(cx - dp(13f), pillH / 2f - dp(1.6f), cx + dp(13f), pillH / 2f + dp(1.6f))
+            canvas.drawRoundRect(rect2, dp(1.6f), dp(1.6f), fill)
+        } else {
+            canvas.drawRoundRect(islandRect, r, r, bg)
+            canvas.drawRoundRect(islandRect, r, r, stroke)
+        }
         canvas.clipRect(islandRect)
 
         val cc = cmpC
@@ -633,7 +688,7 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
                 aS.value.coerceIn(0f, 1f) * vis
             if (a > 0.01f) {
                 val pc = pe.coerceIn(0f, 1.05f)
-                val s = min(0.88f + 0.12f * pc, (w - dp(6f)) / expW).coerceAtLeast(0.6f)
+                val s = min(0.88f + 0.12f * pc, (w - dp(6f)) / expWFor(ec)).coerceAtLeast(0.6f)
                 canvas.save()
                 canvas.translate(0f, -dp(6f) * (1f - min(pc, 1f)))
                 canvas.scale(s, s, cx, 0f)
@@ -649,7 +704,7 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
      * jadi makin dekat island makin gelap. Jauh lebih ringan daripada blur bayangan sungguhan,
      * dan ikut membesar/mengecil bersama spring island.
      */
-    private fun drawHalo(canvas: Canvas, left: Float, w: Float, h: Float, r: Float, vis: Float) {
+    private fun drawHalo(canvas: Canvas, left: Float, top: Float, w: Float, h: Float, r: Float, vis: Float) {
         val grow = ((h - compactH) / dp(60f)).coerceIn(0f, 1f)
         val strength = shadow * vis * max(grow, 0.35f * cS.value.coerceIn(0f, 1f))
         if (strength < 0.01f) return
@@ -657,7 +712,7 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
         val step = dp(3f)
         for (i in 1..HALO_LAYERS) {
             val g = step * i
-            rect2.set(left - g, 0f, left + w + g, h + g)
+            rect2.set(left - g, top, left + w + g, h + g)
             canvas.drawRoundRect(rect2, r + g, r + g, haloPaint)
         }
     }
@@ -887,38 +942,113 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
     }
 
     // =====================================================================================
-    //  Panel (island diketuk saat tidak dipakai)
+    //  Panel (island diketuk saat tidak dipakai / saat musik jalan)
+    //  Layout = desain 1500 x 405 px, diskalakan dengan U(). Halaman 2 (geser ke kiri):
+    //  aplikasi favorit, Recent, Pengaturan, timer cepat.
     // =====================================================================================
 
-    fun setPanel(p: PanelState) {
+    private fun U(v: Float) = v * uPx
+
+    private fun panelTop() = pillH - dp(4f)
+
+    private fun panelH() = panelTop() + U(405f)
+
+    private fun expWFor(c: IslandContent?) = if (c?.kind == Kind.PANEL) panelW else expW
+
+    private fun blend(c1: Int, c2: Int, t: Float): Int {
+        val k = t.coerceIn(0f, 1f)
+        fun ch(a: Int, b: Int) = (a + (b - a) * k).toInt()
+        return Color.argb(
+            ch(Color.alpha(c1), Color.alpha(c2)), ch(Color.red(c1), Color.red(c2)),
+            ch(Color.green(c1), Color.green(c2)), ch(Color.blue(c1), Color.blue(c2)),
+        )
+    }
+
+    /** Ukuran teks, shader tombol, dsb. dihitung ulang saat lebar layar berubah. */
+    private fun layoutPanel(sw: Float) {
+        panelW = min(sw - dp(32f), dp(720f))
+        uPx = panelW / 1500f
+        clockPaint.textSize = U(92f)
+        datePaint.textSize = U(34f)
+        pctPaint.textSize = U(34f)
+        mTitlePaint.textSize = U(30f)
+        mArtistPaint.textSize = U(26f)
+        labelPaint.textSize = U(28f)
+        chipPaint.textSize = U(27f)
+        bigTimerPaint.textSize = U(70f)
+        divPaint.strokeWidth = max(dp(1f), U(2f))
+        cardStroke.strokeWidth = max(dp(1f), U(2f))
+        btnStroke.strokeWidth = max(dp(1f), U(2.5f))
+
+        val h = U(132f)
+        val dark = Color.rgb(28, 28, 30)
+        for (i in 0 until 5) {
+            val acc = btnAccents[i]
+            btnNormal[i] = LinearGradient(
+                0f, 0f, 0f, h,
+                intArrayOf(Color.rgb(50, 50, 53), dark, blend(dark, acc, 0.38f)),
+                floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP,
+            )
+            btnActive[i] = LinearGradient(
+                0f, 0f, 0f, h,
+                intArrayOf(blend(Color.rgb(60, 60, 63), acc, 0.25f), blend(dark, acc, 0.35f), blend(dark, acc, 0.8f)),
+                floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP,
+            )
+            btnRim[i] = LinearGradient(
+                0f, 0f, 0f, h,
+                intArrayOf(Color.argb(80, 255, 255, 255), Color.argb(18, 255, 255, 255), Color.argb(210, Color.red(acc), Color.green(acc), Color.blue(acc))),
+                floatArrayOf(0f, 0.6f, 1f), Shader.TileMode.CLAMP,
+            )
+        }
+        bmpCache.clear()
+        artKey = "\u0000"
+        panel?.let { preparePanelBitmaps(it) }
+        layoutPanelText()
+    }
+
+    fun setPanel(p: PanelState, resetPage: Boolean = false) {
         panel = p
-        val favSize = dp(40f).toInt()
-        for (f in p.favs) {
-            if (!favBmps.containsKey(f.pkg)) favBmps[f.pkg] = f.icon?.let { roundIcon(it, favSize, 0.26f) }
-        }
-        val m = p.music
-        if (m == null) {
-            musicBmp = null
-            musicKey = ""
-        } else if (m.key != musicKey) {
-            musicKey = m.key
-            val art = m.art
-            musicBmp = if (art != null) roundIcon(BitmapDrawable(resources, art), dp(36f).toInt(), 0.2f) else null
-        }
-        val sb = StringBuilder()
-        sb.append(if (p.charging) "⚡ " else "🔋 ").append(p.battery).append('%')
-        if (p.alarm != null) sb.append("    ⏰ ").append(p.alarm)
-        panelInfo = sb.toString()
+        if (resetPage) pageS.snap(0f)
+        preparePanelBitmaps(p)
+        pctStr = "${p.battery}%"
+        alarmStr = p.alarm ?: "--:--"
         layoutPanelText()
         invalidate()
+        if (mode == Mode.EXPANDED) {
+            notifiedSettled = false
+            kick()
+        }
+    }
+
+    private fun preparePanelBitmaps(p: PanelState) {
+        val favSize = U(96f).toInt()
+        for (f in p.favs) {
+            val k = "fav:" + f.pkg
+            if (!bmpCache.containsKey(k)) bmpCache[k] = f.icon?.let { roundIcon(it, favSize, 0.24f) }
+        }
+        val m = p.media
+        val last = p.music
+        val key = m?.key ?: last?.key ?: ""
+        if (key != artKey) {
+            artKey = key
+            val size = U(160f).toInt()
+            val lastArt = last?.art
+            artBmp = when {
+                m != null -> m.icon?.let { roundIcon(it, size, 0.15f) }
+                lastArt != null -> roundIcon(BitmapDrawable(resources, lastArt), size, 0.15f)
+                else -> null
+            }
+        }
     }
 
     private fun layoutPanelText() {
-        val m = panel?.music ?: return
-        val musicW = (expW - dp(32f)) * 0.55f
-        val tw = musicW - dp(46f) - dp(44f)
-        musicTitle = TextUtils.ellipsize(m.title, musicTitlePaint, tw, TextUtils.TruncateAt.END).toString()
-        musicArtist = TextUtils.ellipsize(m.artist, musicArtistPaint, tw, TextUtils.TruncateAt.END).toString()
+        val p = panel ?: return
+        val m = p.media
+        val last = p.music
+        val t = m?.title ?: last?.title ?: "Belum ada musik"
+        val ar = m?.text ?: last?.artist ?: "Putar lagu dari aplikasi apa pun"
+        musicTitle = TextUtils.ellipsize(t, mTitlePaint, U(1370f - 1107f), TextUtils.TruncateAt.END).toString()
+        musicArtist = TextUtils.ellipsize(ar, mArtistPaint, U(1440f - 1107f), TextUtils.TruncateAt.END).toString()
     }
 
     private fun addHit(l: Float, t: Float, r: Float, b: Float, code: Int) {
@@ -930,149 +1060,410 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
 
     private fun updateClock() {
         val now = System.currentTimeMillis()
-        val min = now / 60_000L
-        if (min != clockMin) {
-            clockMin = min
+        val minute = now / 60_000L
+        if (minute != clockMin) {
+            clockMin = minute
             val d = Date(now)
             clockStr = clockFmt.format(d)
             dateStr = dateFmt.format(d)
         }
     }
 
-    private fun roundButton(canvas: Canvas, cx: Float, cy: Float, r: Float, glyph: String, active: Boolean, enabled: Boolean, a: Float) {
-        val ea = if (enabled) a else a * 0.35f
-        setA(fill, Color.WHITE, ea * (if (active) 0.9f else 0.13f))
-        canvas.drawCircle(cx, cy, r, fill)
-        glyphPaint.textSize = r * 0.85f
-        setA(glyphPaint, Color.WHITE, ea)
-        canvas.drawText(glyph, cx, cy + glyphPaint.textSize * 0.36f, glyphPaint)
-    }
-
-    private fun chip(canvas: Canvas, left: Float, cy: Float, w: Float, label: String, code: Int, a: Float) {
-        val h = dp(34f)
-        rect2.set(left, cy - h / 2f, left + w, cy + h / 2f)
-        setA(fill, Color.WHITE, a * 0.14f)
-        canvas.drawRoundRect(rect2, h / 2f, h / 2f, fill)
-        setA(actionPaint, Color.WHITE, a)
-        canvas.drawText(label, left + w / 2f, cy + actionPaint.textSize * 0.35f, actionPaint)
-        addHit(rect2.left, rect2.top - dp(4f), rect2.right, rect2.bottom + dp(4f), code)
-    }
-
     private fun drawPanel(canvas: Canvas, cx: Float, a: Float) {
         val p = panel ?: return
-        val l0 = cx - expW / 2f
-        val r0 = l0 + expW
-        val pad = dp(16f)
         panelCount = 0
+        panelSeek.setEmpty()
         updateClock()
+        val top = panelTop()
+        val off = -pageS.value * panelW
+        val bl = cx - panelW / 2f
+        if (off > -panelW + 1f) drawPage0(canvas, p, bl + off, top, a)
+        if (off < -1f) drawPage1(canvas, p, bl + off + panelW, top, a)
 
-        // --- baris 1: jam, tanggal, baterai, alarm
+        // indikator halaman
+        val dy = top + U(385f)
+        val pg = pageS.value.coerceIn(0f, 1f)
+        setA(fill, Color.WHITE, a * (0.85f - 0.55f * pg))
+        canvas.drawCircle(cx - U(11f), dy, U(5f), fill)
+        setA(fill, Color.WHITE, a * (0.3f + 0.55f * pg))
+        canvas.drawCircle(cx + U(11f), dy, U(5f), fill)
+    }
+
+    private fun drawPage0(canvas: Canvas, p: PanelState, ox: Float, oy: Float, a: Float) {
+        fun x(v: Float) = ox + U(v)
+        fun y(v: Float) = oy + U(v)
+
+        // jam & tanggal
         setA(clockPaint, Color.WHITE, a)
-        canvas.drawText(clockStr, l0 + pad, pad + dp(38f), clockPaint)
-        setA(datePaint, Color.WHITE, a)
-        canvas.drawText(dateStr, r0 - pad, pad + dp(18f), datePaint)
-        setA(infoPaint, C_GRAY, a)
-        canvas.drawText(panelInfo, r0 - pad, pad + dp(38f), infoPaint)
-        addHit(l0 + pad, pad, l0 + pad + dp(150f), pad + dp(48f), PanelCode.CLOCK)
+        canvas.drawText(clockStr, x(92f), y(130f), clockPaint)
+        setA(datePaint, C_GRAY, a)
+        canvas.drawText(dateStr, x(92f), y(177f), datePaint)
+        addHit(x(80f), y(40f), x(455f), y(195f), PanelCode.CLOCK)
 
-        // --- baris 2: tombol cepat
-        val by = dp(106f)
-        val slot = (expW - pad * 2) / 5f
-        val br = dp(22f)
-        fun btn(i: Int, glyph: String, active: Boolean, enabled: Boolean, code: Int) {
-            val bx = l0 + pad + slot * (i + 0.5f)
-            roundButton(canvas, bx, by, br, glyph, active, enabled, a)
-            addHit(bx - slot / 2f, by - dp(28f), bx + slot / 2f, by + dp(28f), code)
+        // pemisah tipis
+        setA(divPaint, Color.WHITE, a * 0.18f)
+        canvas.drawLine(x(473f), y(78f), x(473f), y(152f), divPaint)
+        canvas.drawLine(x(673f), y(78f), x(673f), y(152f), divPaint)
+
+        // baterai
+        drawBatteryIcon(canvas, x(516f), y(92f), U(30f), U(46f), p, a)
+        setA(pctPaint, Color.WHITE, a)
+        canvas.drawText(pctStr, x(566f), y(128f), pctPaint)
+
+        // alarm berikutnya
+        glyphPaint.textSize = U(40f)
+        setA(glyphPaint, Color.WHITE, a)
+        canvas.drawText("⏰", x(729f), y(115f) + glyphPaint.textSize * 0.36f, glyphPaint)
+        setA(pctPaint, if (p.alarm != null) Color.WHITE else C_GRAY, a)
+        canvas.drawText(alarmStr, x(764f), y(128f), pctPaint)
+        addHit(x(690f), y(70f), x(870f), y(160f), PanelCode.CLOCK)
+
+        // 5 tombol kaca
+        for (i in 0 until 5) {
+            val l = x(63f + i * 159f)
+            val t = y(220f)
+            val active = when (i) {
+                0 -> p.torch
+                3 -> p.vibrate
+                else -> false
+            }
+            val enabled = when (i) {
+                0 -> p.hasTorch
+                1, 2 -> p.canGlobal
+                else -> true
+            }
+            glassButton(canvas, i, l, t, active, enabled, a)
+            val code = when (i) {
+                0 -> PanelCode.TORCH
+                1 -> PanelCode.SHOT
+                2 -> PanelCode.LOCK
+                3 -> PanelCode.RINGER
+                else -> PanelCode.CALENDAR
+            }
+            addHit(l - U(8f), t - U(8f), l + U(146f), t + U(140f), code)
         }
-        btn(0, "🔦", p.torch, p.hasTorch, PanelCode.TORCH)
-        btn(1, "📸", false, p.canGlobal, PanelCode.SHOT)
-        btn(2, "🔒", false, p.canGlobal, PanelCode.LOCK)
-        btn(3, if (p.vibrate) "📳" else "🔔", p.vibrate, true, PanelCode.RINGER)
-        btn(4, "🗂️", false, p.canGlobal, PanelCode.RECENTS)
 
-        // --- baris 3: aplikasi favorit
-        val fy = dp(164f)
-        val favs = p.favs
-        if (favs.isEmpty()) {
-            val label = "+  Pilih aplikasi favorit"
-            val w = actionPaint.measureText(label) + dp(36f)
-            chip(canvas, cx - w / 2f, fy, w, label, PanelCode.FAV_SETUP, a)
+        drawMusicCard(canvas, p, ox, oy, a)
+    }
+
+    private fun glassButton(canvas: Canvas, i: Int, l: Float, t: Float, active: Boolean, enabled: Boolean, a: Float) {
+        val w = U(138f)
+        val h = U(132f)
+        val r = U(32f)
+        val ea = a * (if (enabled) 1f else 0.4f)
+        val al = (255 * ea.coerceIn(0f, 1f)).toInt()
+        canvas.save()
+        canvas.translate(l, t)
+        rectU.set(0f, 0f, w, h)
+        btnFill.shader = if (active) btnActive[i] else btnNormal[i]
+        btnFill.alpha = al
+        canvas.drawRoundRect(rectU, r, r, btnFill)
+        btnStroke.shader = btnRim[i]
+        btnStroke.alpha = al
+        rectU.inset(btnStroke.strokeWidth / 2f, btnStroke.strokeWidth / 2f)
+        canvas.drawRoundRect(rectU, r, r, btnStroke)
+        val iconColor = if (active && i == 0) Color.rgb(255, 214, 10) else Color.WHITE
+        setA(iconPaint, iconColor, ea)
+        setA(iconFill, iconColor, ea)
+        val type = if (i == 3 && active) 5 else i
+        drawLineIcon(canvas, type, w / 2f, h / 2f, U(58f))
+        canvas.restore()
+    }
+
+    /** Ikon garis 24x24 (gaya sama dengan ikon dari desain). 0 senter, 1 kamera, 2 gembok, 3 lonceng, 4 kalender, 5 getar. */
+    private fun drawLineIcon(canvas: Canvas, type: Int, cx: Float, cy: Float, size: Float) {
+        canvas.save()
+        canvas.translate(cx - size / 2f, cy - size / 2f)
+        canvas.scale(size / 24f, size / 24f)
+        iconPaint.strokeWidth = 1.7f
+        val fillA = iconFill.alpha
+        when (type) {
+            0 -> { // senter
+                ip.reset()
+                ip.moveTo(12f, 1.3f); ip.lineTo(12f, 3.6f)
+                ip.moveTo(7.3f, 2.6f); ip.lineTo(8.6f, 4.5f)
+                ip.moveTo(16.7f, 2.6f); ip.lineTo(15.4f, 4.5f)
+                canvas.drawPath(ip, iconPaint)
+                ip.reset()
+                ip.moveTo(7f, 6.4f); ip.lineTo(17f, 6.4f); ip.lineTo(15f, 10.6f); ip.lineTo(9f, 10.6f); ip.close()
+                iconFill.alpha = fillA / 3
+                canvas.drawPath(ip, iconFill)
+                iconFill.alpha = fillA
+                canvas.drawPath(ip, iconPaint)
+                rectU.set(9f, 10.6f, 15f, 22f)
+                canvas.drawRoundRect(rectU, 1.8f, 1.8f, iconPaint)
+                canvas.drawLine(12f, 14f, 12f, 16.4f, iconPaint)
+            }
+            1 -> { // kamera
+                rectU.set(2.6f, 7f, 21.4f, 19.6f)
+                canvas.drawRoundRect(rectU, 3f, 3f, iconPaint)
+                ip.reset()
+                ip.moveTo(8f, 7f); ip.lineTo(9.6f, 4.5f); ip.lineTo(14.4f, 4.5f); ip.lineTo(16f, 7f)
+                canvas.drawPath(ip, iconPaint)
+                canvas.drawCircle(12f, 13.2f, 3.6f, iconPaint)
+                canvas.drawCircle(18.1f, 9.7f, 0.75f, iconFill)
+            }
+            2 -> { // gembok
+                ip.reset()
+                ip.moveTo(7.6f, 11f)
+                ip.lineTo(7.6f, 7.7f)
+                ip.arcTo(7.6f, 3.3f, 16.4f, 12.1f, 180f, 180f, false)
+                ip.lineTo(16.4f, 11f)
+                canvas.drawPath(ip, iconPaint)
+                rectU.set(5f, 11f, 19f, 21.6f)
+                canvas.drawRoundRect(rectU, 2.6f, 2.6f, iconPaint)
+                canvas.drawCircle(12f, 15.3f, 1.15f, iconFill)
+                canvas.drawLine(12f, 15.6f, 12f, 18.1f, iconPaint)
+            }
+            3 -> { // lonceng
+                ip.reset()
+                ip.moveTo(6f, 16.4f)
+                ip.lineTo(6f, 11f)
+                ip.cubicTo(6f, 7.4f, 8.6f, 5f, 12f, 5f)
+                ip.cubicTo(15.4f, 5f, 18f, 7.4f, 18f, 11f)
+                ip.lineTo(18f, 16.4f)
+                ip.lineTo(19.6f, 18f)
+                ip.lineTo(4.4f, 18f)
+                ip.close()
+                canvas.drawPath(ip, iconPaint)
+                ip.reset()
+                ip.arcTo(9.8f, 16f, 14.2f, 21.4f, 0f, 180f, true)
+                canvas.drawPath(ip, iconPaint)
+                canvas.drawCircle(12f, 3.7f, 1.1f, iconPaint)
+            }
+            4 -> { // kalender
+                rectU.set(3.5f, 5f, 20.5f, 20.6f)
+                canvas.drawRoundRect(rectU, 3f, 3f, iconPaint)
+                canvas.drawLine(8f, 3f, 8f, 7f, iconPaint)
+                canvas.drawLine(16f, 3f, 16f, 7f, iconPaint)
+                canvas.drawLine(3.5f, 9.6f, 20.5f, 9.6f, iconPaint)
+                for (row in 0 until 2) for (col in 0 until 3) {
+                    canvas.drawCircle(8f + col * 4f, 13.6f + row * 3.6f, 0.95f, iconFill)
+                }
+            }
+            5 -> { // getar
+                rectU.set(8f, 3.5f, 16f, 20.5f)
+                canvas.drawRoundRect(rectU, 2f, 2f, iconPaint)
+                canvas.drawLine(4.6f, 8f, 4.6f, 16f, iconPaint)
+                canvas.drawLine(19.4f, 8f, 19.4f, 16f, iconPaint)
+                canvas.drawLine(1.8f, 10f, 1.8f, 14f, iconPaint)
+                canvas.drawLine(22.2f, 10f, 22.2f, 14f, iconPaint)
+            }
+        }
+        canvas.restore()
+    }
+
+    /** Baterai tegak (14 x 24). Hijau penuh + petir saat dicas, garis putih + isi saat tidak. */
+    private fun drawBatteryIcon(canvas: Canvas, l: Float, t: Float, w: Float, h: Float, p: PanelState, a: Float) {
+        canvas.save()
+        canvas.translate(l, t)
+        canvas.scale(w / 14f, h / 24f)
+        if (p.charging) {
+            setA(iconFill, C_GREEN, a)
+            rectU.set(0.8f, 3f, 13.2f, 23.2f)
+            canvas.drawRoundRect(rectU, 2.6f, 2.6f, iconFill)
+            rectU.set(4.4f, 0.8f, 9.6f, 3.6f)
+            canvas.drawRoundRect(rectU, 1f, 1f, iconFill)
+            setA(iconFill, Color.WHITE, a)
+            ip.reset()
+            ip.moveTo(8.3f, 6.4f); ip.lineTo(4.6f, 13.7f); ip.lineTo(7.1f, 13.7f)
+            ip.lineTo(6.2f, 19.8f); ip.lineTo(9.7f, 12.1f); ip.lineTo(7.2f, 12.1f); ip.close()
+            canvas.drawPath(ip, iconFill)
         } else {
-            val n = min(favs.size, Prefs.MAX_FAVS)
-            val fslot = min((expW - pad * 2) / Prefs.MAX_FAVS, dp(76f))
-            val start = cx - fslot * n / 2f
-            val half = dp(20f)
-            for (i in 0 until n) {
-                val fx = start + fslot * (i + 0.5f)
-                rect2.set(fx - half, fy - half, fx + half, fy + half)
-                val bmp = favBmps[favs[i].pkg]
+            val col = if (p.battery <= 20) C_RED else Color.WHITE
+            iconPaint.strokeWidth = 1.3f
+            setA(iconPaint, Color.WHITE, a * 0.75f)
+            rectU.set(0.8f, 3f, 13.2f, 23.2f)
+            canvas.drawRoundRect(rectU, 2.6f, 2.6f, iconPaint)
+            setA(iconFill, Color.WHITE, a * 0.75f)
+            rectU.set(4.4f, 0.8f, 9.6f, 3.2f)
+            canvas.drawRoundRect(rectU, 1f, 1f, iconFill)
+            val lvl = (p.battery.coerceIn(0, 100) / 100f) * 17.6f
+            setA(iconFill, col, a)
+            rectU.set(2.6f, 21.4f - lvl, 11.4f, 21.4f)
+            canvas.drawRoundRect(rectU, 1.4f, 1.4f, iconFill)
+        }
+        canvas.restore()
+    }
+
+    private fun drawMusicCard(canvas: Canvas, p: PanelState, ox: Float, oy: Float, a: Float) {
+        fun x(v: Float) = ox + U(v)
+        fun y(v: Float) = oy + U(v)
+        drawCard(canvas, x(878f), y(52f), x(1455f), y(352f), a)
+
+        val m = p.media
+        val has = m != null || p.music != null
+        // sampul
+        rect2.set(x(918f), y(87f), x(1078f), y(247f))
+        val art = artBmp
+        if (art != null) {
+            bmpPaint.alpha = (255 * a.coerceIn(0f, 1f)).toInt()
+            canvas.drawBitmap(art, null, rect2, bmpPaint)
+        } else {
+            setA(fill, Color.WHITE, a * 0.1f)
+            canvas.drawRoundRect(rect2, U(24f), U(24f), fill)
+            glyphPaint.textSize = U(60f)
+            setA(glyphPaint, Color.WHITE, a * 0.6f)
+            canvas.drawText("♪", rect2.centerX(), rect2.centerY() + glyphPaint.textSize * 0.36f, glyphPaint)
+        }
+        if (has) addHit(x(910f), y(80f), x(1085f), y(255f), PanelCode.MUSIC_OPEN)
+
+        // judul & artis
+        setA(mTitlePaint, Color.WHITE, a)
+        canvas.drawText(musicTitle, x(1107f), y(118f), mTitlePaint)
+        setA(mArtistPaint, C_GRAY, a)
+        canvas.drawText(musicArtist, x(1107f), y(156f), mArtistPaint)
+        if (has) addHit(x(1100f), y(80f), x(1365f), y(170f), PanelCode.MUSIC_OPEN)
+
+        // suka
+        drawHeart(canvas, x(1405f), y(112f), U(40f), p.liked, a * (if (m != null) 1f else 0.4f))
+        addHit(x(1370f), y(75f), x(1445f), y(150f), PanelCode.M_LIKE)
+
+        // kontrol
+        val cy = y(220f)
+        val ea = if (has) a else a * 0.4f
+        drawSkip(canvas, x(1150f), cy, U(17f), false, ea)
+        addHit(x(1105f), cy - U(42f), x(1195f), cy + U(42f), PanelCode.M_PREV)
+        val pcx = x(1265f)
+        setA(fill, Color.WHITE, ea * 0.95f)
+        canvas.drawCircle(pcx, cy, U(38f), fill)
+        setA(fill, Color.BLACK, ea)
+        if (m?.playing == true) {
+            rect2.set(pcx - U(13f), cy - U(15f), pcx - U(4f), cy + U(15f))
+            canvas.drawRoundRect(rect2, U(2.5f), U(2.5f), fill)
+            rect2.set(pcx + U(4f), cy - U(15f), pcx + U(13f), cy + U(15f))
+            canvas.drawRoundRect(rect2, U(2.5f), U(2.5f), fill)
+        } else {
+            ip.reset()
+            ip.moveTo(pcx - U(10f), cy - U(16f))
+            ip.lineTo(pcx + U(16f), cy)
+            ip.lineTo(pcx - U(10f), cy + U(16f))
+            ip.close()
+            canvas.drawPath(ip, fill)
+        }
+        addHit(pcx - U(48f), cy - U(48f), pcx + U(48f), cy + U(48f), PanelCode.M_TOGGLE)
+        drawSkip(canvas, x(1380f), cy, U(17f), true, ea)
+        addHit(x(1335f), cy - U(42f), x(1425f), cy + U(42f), PanelCode.M_NEXT)
+
+        // progress
+        val pl = x(928f)
+        val pr = x(1408f)
+        val py = y(300f)
+        val th = U(2.6f)
+        setA(fill, Color.WHITE, a * 0.22f)
+        rect2.set(pl, py - th, pr, py + th)
+        canvas.drawRoundRect(rect2, th, th, fill)
+        if (m != null && m.mediaDur > 0L) {
+            val f = (mediaPosition(m).toFloat() / m.mediaDur).coerceIn(0f, 1f)
+            val kx = pl + (pr - pl) * f
+            setA(fill, Color.WHITE, a * 0.95f)
+            rect2.set(pl, py - th, kx, py + th)
+            canvas.drawRoundRect(rect2, th, th, fill)
+            canvas.drawCircle(kx, py, U(10f), fill)
+            panelSeek.set(pl, py - U(30f), pr, py + U(30f))
+        }
+    }
+
+    private fun drawCard(canvas: Canvas, l: Float, t: Float, r: Float, b: Float, a: Float) {
+        rect2.set(l, t, r, b)
+        setA(fill, Color.WHITE, a * 0.07f)
+        canvas.drawRoundRect(rect2, U(58f), U(58f), fill)
+        setA(cardStroke, Color.WHITE, a * 0.11f)
+        canvas.drawRoundRect(rect2, U(58f), U(58f), cardStroke)
+    }
+
+    private fun drawSkip(canvas: Canvas, cx: Float, cy: Float, s: Float, next: Boolean, a: Float) {
+        setA(fill, Color.WHITE, a)
+        val dir = if (next) 1f else -1f
+        val barX = cx + dir * s * 1.05f
+        rect2.set(barX - U(2.8f), cy - s, barX + U(2.8f), cy + s)
+        canvas.drawRoundRect(rect2, U(2.5f), U(2.5f), fill)
+        ip.reset()
+        ip.moveTo(cx - dir * s, cy - s)
+        ip.lineTo(cx + dir * s * 0.8f, cy)
+        ip.lineTo(cx - dir * s, cy + s)
+        ip.close()
+        canvas.drawPath(ip, fill)
+    }
+
+    private fun drawHeart(canvas: Canvas, cx: Float, cy: Float, size: Float, liked: Boolean, a: Float) {
+        canvas.save()
+        canvas.translate(cx - size / 2f, cy - size / 2f)
+        canvas.scale(size / 24f, size / 24f)
+        ip.reset()
+        ip.moveTo(12f, 20.5f)
+        ip.cubicTo(5f, 15.6f, 2.5f, 12.1f, 2.5f, 8.7f)
+        ip.cubicTo(2.5f, 6f, 4.5f, 4f, 7.1f, 4f)
+        ip.cubicTo(9f, 4f, 10.9f, 5.1f, 12f, 6.9f)
+        ip.cubicTo(13.1f, 5.1f, 15f, 4f, 16.9f, 4f)
+        ip.cubicTo(19.5f, 4f, 21.5f, 6f, 21.5f, 8.7f)
+        ip.cubicTo(21.5f, 12.1f, 19f, 15.6f, 12f, 20.5f)
+        ip.close()
+        if (liked) {
+            setA(iconFill, Color.rgb(255, 55, 95), a)
+            canvas.drawPath(ip, iconFill)
+        } else {
+            iconPaint.strokeWidth = 1.8f
+            setA(iconPaint, Color.WHITE, a)
+            canvas.drawPath(ip, iconPaint)
+        }
+        canvas.restore()
+    }
+
+    private fun chipU(canvas: Canvas, l: Float, t: Float, w: Float, h: Float, label: String, code: Int, a: Float, enabled: Boolean = true) {
+        val ea = if (enabled) a else a * 0.4f
+        rect2.set(l, t, l + w, t + h)
+        setA(fill, Color.WHITE, ea * 0.12f)
+        canvas.drawRoundRect(rect2, h / 2f, h / 2f, fill)
+        setA(chipPaint, Color.WHITE, ea)
+        canvas.drawText(label, l + w / 2f, t + h / 2f + chipPaint.textSize * 0.35f, chipPaint)
+        addHit(l, t - U(6f), l + w, t + h + U(6f), code)
+    }
+
+    private fun drawPage1(canvas: Canvas, p: PanelState, ox: Float, oy: Float, a: Float) {
+        fun x(v: Float) = ox + U(v)
+        fun y(v: Float) = oy + U(v)
+
+        setA(labelPaint, C_GRAY, a)
+        canvas.drawText("Aplikasi favorit", x(92f), y(88f), labelPaint)
+        if (p.favs.isEmpty()) {
+            chipU(canvas, x(92f), y(118f), U(420f), U(80f), "+  Pilih aplikasi favorit", PanelCode.FAV_SETUP, a)
+        } else {
+            for (i in 0 until min(p.favs.size, Prefs.MAX_FAVS)) {
+                val l = x(92f + i * 124f)
+                val t = y(112f)
+                rect2.set(l, t, l + U(96f), t + U(96f))
+                val bmp = bmpCache["fav:" + p.favs[i].pkg]
                 if (bmp != null) {
                     bmpPaint.alpha = (255 * a.coerceIn(0f, 1f)).toInt()
                     canvas.drawBitmap(bmp, null, rect2, bmpPaint)
                 } else {
                     setA(fill, PLACEHOLDER, a)
-                    canvas.drawRoundRect(rect2, half * 0.5f, half * 0.5f, fill)
+                    canvas.drawRoundRect(rect2, U(24f), U(24f), fill)
                 }
-                addHit(fx - fslot / 2f, fy - dp(26f), fx + fslot / 2f, fy + dp(26f), PanelCode.FAV0 + i)
+                addHit(l - U(12f), t - U(12f), l + U(108f), t + U(108f), PanelCode.FAV0 + i)
             }
         }
+        chipU(canvas, x(92f), y(250f), U(300f), U(76f), "Recent apps", PanelCode.RECENTS, a, p.canGlobal)
+        chipU(canvas, x(412f), y(250f), U(300f), U(76f), "Pengaturan", PanelCode.SETTINGS, a)
 
-        // --- baris 4: lagu terakhir + timer cepat
-        val dy = dp(216f)
-        val chipW = dp(54f)
-        val gap = dp(8f)
-        val m = p.music
-        if (m != null) {
-            val left = l0 + pad
-            val musicW = (expW - pad * 2) * 0.55f
-            rect2.set(left, dy - dp(18f), left + dp(36f), dy + dp(18f))
-            val art = musicBmp
-            if (art != null) {
-                bmpPaint.alpha = (255 * a.coerceIn(0f, 1f)).toInt()
-                canvas.drawBitmap(art, null, rect2, bmpPaint)
-            } else {
-                setA(fill, PLACEHOLDER, a)
-                canvas.drawRoundRect(rect2, dp(7f), dp(7f), fill)
-            }
-            setA(musicTitlePaint, Color.WHITE, a)
-            canvas.drawText(musicTitle, left + dp(46f), dy - dp(2f), musicTitlePaint)
-            setA(musicArtistPaint, C_GRAY, a)
-            canvas.drawText(musicArtist, left + dp(46f), dy + dp(14f), musicArtistPaint)
-            addHit(left, dy - dp(22f), left + musicW - dp(44f), dy + dp(22f), PanelCode.MUSIC_OPEN)
-
-            val px = left + musicW - dp(18f)
-            val pr = dp(17f)
-            setA(fill, Color.WHITE, a * 0.9f)
-            canvas.drawCircle(px, dy, pr, fill)
-            setA(fill, Color.BLACK, a)
-            val s = dp(6f)
-            playPath.reset()
-            playPath.moveTo(px - s * 0.7f, dy - s)
-            playPath.lineTo(px + s, dy)
-            playPath.lineTo(px - s * 0.7f, dy + s)
-            playPath.close()
-            canvas.drawPath(playPath, fill)
-            addHit(px - dp(24f), dy - dp(24f), px + dp(24f), dy + dp(24f), PanelCode.MUSIC_PLAY)
-        }
-
-        if (p.timerRunning) {
-            val label = "Batal timer"
-            val w = actionPaint.measureText(label) + dp(32f)
-            val left = if (m != null) r0 - pad - w else cx - w / 2f
-            chip(canvas, left, dy, w, label, PanelCode.T_CANCEL, a)
+        // kartu timer
+        drawCard(canvas, x(878f), y(52f), x(1455f), y(352f), a)
+        setA(mTitlePaint, Color.WHITE, a)
+        canvas.drawText("Timer cepat", x(918f), y(118f), mTitlePaint)
+        if (p.timerEnd > 0L) {
+            val s = (p.timerEnd - System.currentTimeMillis() + 999L) / 1000L
+            setA(bigTimerPaint, C_ORANGE, a)
+            canvas.drawText(fmt(s), x(918f), y(228f), bigTimerPaint)
+            chipU(canvas, x(918f), y(258f), U(220f), U(70f), "Batal", PanelCode.T_CANCEL, a)
         } else {
-            val chipsW = chipW * 3 + gap * 2
-            val label = "⏱  Timer cepat"
-            val labelW = if (m != null) 0f else labelPaint.measureText(label) + dp(12f)
-            var x = if (m != null) r0 - pad - chipsW else cx - (labelW + chipsW) / 2f
-            if (m == null) {
-                setA(labelPaint, C_GRAY, a)
-                canvas.drawText(label, x, dy + labelPaint.textSize * 0.35f, labelPaint)
-                x += labelW
-            }
-            chip(canvas, x, dy, chipW, "1m", PanelCode.T1, a)
-            chip(canvas, x + chipW + gap, dy, chipW, "5m", PanelCode.T5, a)
-            chip(canvas, x + (chipW + gap) * 2, dy, chipW, "10m", PanelCode.T10, a)
+            setA(mArtistPaint, C_GRAY, a)
+            canvas.drawText("Hitung mundurnya tampil di island", x(918f), y(156f), mArtistPaint)
+            val cw = U(150f)
+            val gap = U(22f)
+            chipU(canvas, x(918f), y(215f), cw, U(80f), "1 menit", PanelCode.T1, a)
+            chipU(canvas, x(918f) + cw + gap, y(215f), cw, U(80f), "5 menit", PanelCode.T5, a)
+            chipU(canvas, x(918f) + (cw + gap) * 2, y(215f), cw, U(80f), "10 menit", PanelCode.T10, a)
         }
     }
 
@@ -1171,6 +1562,14 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
                 if (longFired) return true
                 val ddx = x - downX
                 val ddy = y - downY
+                if (mode == Mode.EXPANDED && expC?.kind == Kind.PANEL && abs(ddx) > dp(36f) && abs(ddx) > abs(ddy)) {
+                    pageS.target = if (ddx < 0f) 1f else 0f
+                    notifiedSettled = false
+                    kick()
+                    cb.onIslandHaptic(false)
+                    cb.onIslandInteract()
+                    return true
+                }
                 if (ddy < -dp(18f) && abs(ddy) > abs(ddx)) {
                     cb.onIslandSwipeUp()
                 } else if (ddy > dp(18f) && abs(ddy) > abs(ddx) && mode == Mode.COMPACT) {
@@ -1195,6 +1594,10 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
     private fun handleTap(x: Float, y: Float) {
         val c = expC
         if (mode == Mode.EXPANDED && c != null && c.kind == Kind.PANEL) {
+            if (eS.value > 0.5f && !panelSeek.isEmpty && panelSeek.contains(x, y)) {
+                cb.onPanelSeek(((x - panelSeek.left) / panelSeek.width()).coerceIn(0f, 1f))
+                return
+            }
             if (eS.value > 0.5f) {
                 for (i in 0 until panelCount) {
                     if (panelHits[i].contains(x, y)) {
@@ -1252,8 +1655,7 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
     }
 
     private companion object {
-        const val PANEL_H = 252f
-        const val MAX_EXP_H = 252f
+        const val MAX_EXP_H = 160f
         const val HALO_LAYERS = 7
     }
 }

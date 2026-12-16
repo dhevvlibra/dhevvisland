@@ -368,6 +368,19 @@ class IslandListener : NotificationListenerService() {
             onToggle = { if (playing) tc.pause() else tc.play() },
             onNext = { tc.skipToNext() },
             onSeek = { tc.seekTo(it) },
+            onLike = {
+                val words = listOf("like", "love", "heart", "favorite", "favourite", "thumb", "suka", "save")
+                val ca = c.playbackState?.customActions?.firstOrNull { act ->
+                    val s = (act.action + " " + act.name).lowercase()
+                    words.any { s.contains(it) }
+                }
+                if (ca != null) {
+                    tc.sendCustomAction(ca, null)
+                    true
+                } else {
+                    false
+                }
+            },
         )
         Island.overlay?.onMedia(content)
     }

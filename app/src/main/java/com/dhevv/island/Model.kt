@@ -54,6 +54,7 @@ class IslandContent(
     val onToggle: (() -> Unit)? = null,
     val onNext: (() -> Unit)? = null,
     val onSeek: ((Long) -> Unit)? = null,
+    val onLike: (() -> Boolean)? = null,
 ) {
     // Ikon dirender SEKALI jadi bitmap bulat, supaya tiap frame cukup drawBitmap (murah).
     internal var prepared = false
@@ -82,6 +83,9 @@ class PanelState(
     val favs: List<FavApp>,
     val music: LastMedia?,
     val timerRunning: Boolean,
+    val media: IslandContent? = null,   // musik yang sedang aktif (kalau ada)
+    val liked: Boolean = false,
+    val timerEnd: Long = 0L,
 )
 
 object PanelCode {
@@ -98,6 +102,12 @@ object PanelCode {
     const val T5 = 11
     const val T10 = 12
     const val T_CANCEL = 13
+    const val CALENDAR = 14
+    const val M_PREV = 15
+    const val M_TOGGLE = 16
+    const val M_NEXT = 17
+    const val M_LIKE = 18
+    const val SETTINGS = 19
     const val FAV0 = 100
 }
 
