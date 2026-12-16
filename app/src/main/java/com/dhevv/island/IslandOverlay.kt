@@ -4,6 +4,7 @@ import android.accessibilityservice.AccessibilityService
 import android.app.AlarmManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.IntentFilter
 import android.graphics.PixelFormat
 import android.hardware.camera2.CameraCharacteristics
@@ -26,6 +27,7 @@ import android.view.Display
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.WindowInsets
 import android.view.WindowManager
 import android.widget.Toast
 import java.text.SimpleDateFormat
@@ -54,6 +56,14 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
     private val lp = WindowManager.LayoutParams()
     private val tlp = WindowManager.LayoutParams()
     private val system = SystemWatcher(ctx, this)
+    val extras = IslandExtras(ctx, this)
+
+    // ---- sembunyi otomatis
+    private var fgPkg: String? = null
+    private var fullscreen = false
+    private var insetsWork = false
+    private var hiddenState = false
+    private val gameCache = HashMap<String, Boolean>()
 
     private var attached = false
     private var big = false
@@ -142,7 +152,24 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
         }
         attached = true
         system.start()
+        extras.start()
         dm.registerDisplayListener(displayListener, handler)
+        if (Build.VERSION.SDK_INT >= 30) {
+            // status bar disembunyikan aplikasi lain = video / game layar penuh
+            view.setOnApplyWindowInsetsListener { _, insets ->
+                val visible = insets.isVisible(WindowInsets.Type.statusBars())
+                if (visible && !insetsWork) {
+                    insetsWork = true
+                    Island.log("Deteksi layar penuh aktif")
+                }
+                val full = insetsWork && !visible
+                if (full != fullscreen) {
+                    fullscreen = full
+                    handler.post { applyHide() }
+                }
+                insets
+            }
+        }
         torchId = findTorch()
         try {
             cam.registerTorchCallback(torchCb, handler)
@@ -170,6 +197,7 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
         if (!attached) return
         attached = false
         system.stop()
+        extras.stop()
         ringtone?.stop()
         try {
             cam.unregisterTorchCallback(torchCb)
@@ -233,6 +261,10 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
 
     fun onNotification(c: IslandContent) {
         if (temp?.kind == Kind.CALL) return // jangan timpa panggilan masuk
+        if (extras.holding) {
+            Island.log("Notifikasi ditahan (sedang fokus): " + c.title)
+            return
+        }
         showTemp(c, Prefs.int(ctx, Prefs.NOTIF_SEC).coerceIn(2, 15) * 1000L)
     }
 
@@ -265,6 +297,11 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
         val t = temp
         if (t?.kind == Kind.PANEL && c.kind == Kind.MEDIA) {
             refreshPanel()
+            return
+        }
+        // isi live yang sama & sedang tampil compact: cukup ganti isinya tanpa animasi ulang
+        if (t == null && old != null && old.key == c.key && view.mode == Mode.COMPACT && top() === c) {
+            view.updateCompact(c)
             return
         }
         when {
@@ -337,6 +374,74 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
 
     private val canGlobal: Boolean get() = a11y && Build.VERSION.SDK_INT >= 28
 
+    fun refreshPanelPublic() = refreshPanel()
+
+    /** Getar + bunyi pendek (timer fokus selesai, acara dimulai, pengingat agenda). */
+    fun alert(strong: Boolean = true) {
+        try {
+            vibrator?.vibrate(
+                if (strong) VibrationEffect.createWaveform(longArrayOf(0, 220, 140, 220), -1)
+                else VibrationEffect.createOneShot(120L, VibrationEffect.DEFAULT_AMPLITUDE)
+            )
+        } catch (_: Exception) {
+        }
+        try {
+            RingtoneManager.getRingtone(ctx, RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION))?.play()
+        } catch (_: Exception) {
+        }
+    }
+
+    // ------------------------------------------------------------------ sembunyi otomatis
+
+    /** Dipanggil layanan Aksesibilitas setiap aplikasi di depan berganti (hanya nama paket). */
+    fun setForegroundApp(pkg: String) {
+        if (pkg == fgPkg) return
+        fgPkg = pkg
+        applyHide()
+    }
+
+    private fun isGame(pkg: String): Boolean = gameCache.getOrPut(pkg) {
+        try {
+            val ai = ctx.packageManager.getApplicationInfo(pkg, 0)
+            @Suppress("DEPRECATION")
+            ai.category == ApplicationInfo.CATEGORY_GAME || (ai.flags and ApplicationInfo.FLAG_IS_GAME) != 0
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun applyHide() {
+        if (!attached) return
+        val p = fgPkg
+        val byApp = p != null && (Prefs.hiddenApps(ctx).contains(p) || (Prefs.feature(ctx, Prefs.HIDE_GAMES) && isGame(p)))
+        val hide = byApp || (fullscreen && Prefs.feature(ctx, Prefs.HIDE_FULLSCREEN))
+        if (hide == hiddenState) return
+        hiddenState = hide
+        Island.log(if (hide) "Island disembunyikan" + (if (byApp) " ($p)" else " (layar penuh)") else "Island tampil lagi")
+        view.setForceHidden(hide)
+        val t = temp
+        updateTouch(if (t != null) Mode.EXPANDED else if (top() != null) Mode.COMPACT else Mode.IDLE, t ?: top())
+    }
+
+    override fun doubleTapEnabled(): Boolean = Prefs.int(ctx, Prefs.DOUBLE_ACTION) != 0
+
+    override fun onIslandDoubleTap() {
+        haptic(true)
+        when (Prefs.int(ctx, Prefs.DOUBLE_ACTION)) {
+            1 -> toggleTorch()
+            2 -> {
+                val m = lives[MEDIA_ID]
+                if (m?.onToggle != null) m.onToggle.invoke() else mediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+            }
+            3 -> globalAfterCollapse(AccessibilityService.GLOBAL_ACTION_TAKE_SCREENSHOT, 300L)
+            4 -> globalAfterCollapse(AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN, 150L)
+            5 -> {
+                val fav = Prefs.favorites(ctx).firstOrNull()
+                if (fav != null) launchApp(fav) else Toast.makeText(ctx, "Belum ada aplikasi favorit", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
     private fun buildPanel(): PanelState {
         val bi = ctx.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         val level = bi?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
@@ -371,6 +476,11 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
             media = lives[MEDIA_ID],
             liked = lives[MEDIA_ID]?.let { likedKeys.contains(it.key) } ?: false,
             timerEnd = timerEnd,
+            focusPhase = extras.focusPhase,
+            focusEnd = extras.focusEnd,
+            agenda = if (Agenda.enabled(ctx)) Agenda.next(ctx, 24 * 3_600_000L, 3) else emptyList(),
+            agendaAllowed = Agenda.enabled(ctx),
+            countdown = Prefs.countdowns(ctx).firstOrNull { it.at > System.currentTimeMillis() },
         )
     }
 
@@ -407,6 +517,19 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
                 if (m?.onNext != null) m.onNext.invoke() else mediaKey(KeyEvent.KEYCODE_MEDIA_NEXT)
             }
             PanelCode.M_LIKE -> likeCurrent()
+            PanelCode.FOCUS -> {
+                temp = null
+                extras.startFocus()
+            }
+            PanelCode.FOCUS_STOP -> extras.stopFocus()
+            PanelCode.AGENDA -> {
+                Agenda.openCalendar(ctx)
+                collapse()
+            }
+            PanelCode.COUNTDOWN -> {
+                launch(Intent(ctx, MainActivity::class.java))
+                collapse()
+            }
             PanelCode.RINGER -> toggleRinger()
             PanelCode.FAV_SETUP -> {
                 launch(Intent(ctx, AppsActivity::class.java).putExtra(AppsActivity.EXTRA_FAV, true))
@@ -594,10 +717,12 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
     // ------------------------------------------------------------------ state
 
     private fun rank(c: IslandContent): Int = when (c.kind) {
-        Kind.CALL -> 5
-        Kind.TIMER -> if (c.id == REC_ID) 6 else 4
+        Kind.CALL -> 6
+        Kind.NAV -> 5
+        Kind.TIMER -> if (c.id == REC_ID) 7 else 4
         Kind.MEDIA -> if (c.playing) 3 else 1
-        Kind.PROGRESS -> 2
+        Kind.LIVE, Kind.PROGRESS -> 2
+        Kind.NET -> 1
         else -> 0
     }
 
@@ -672,7 +797,7 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
 
     private fun updateTouch(mode: Mode, c: IslandContent?) {
         if (!attached) return
-        val hidden = mode == Mode.IDLE && !view.idleVisible()
+        val hidden = (mode == Mode.IDLE && !view.idleVisible()) || (hiddenState && !(mode == Mode.EXPANDED && c?.kind == Kind.CALL))
         val m = dp(6f)
         val w = if (hidden) 1 else (view.targetW(mode, c) + m * 2).toInt()
         val h = if (hidden) 1 else (view.targetH(mode, c) + m).toInt()

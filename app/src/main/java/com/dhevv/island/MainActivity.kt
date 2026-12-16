@@ -3,6 +3,9 @@ package com.dhevv.island
 import android.Manifest
 import android.animation.LayoutTransition
 import android.app.Activity
+import android.app.AlertDialog
+import android.app.DatePickerDialog
+import android.app.TimePickerDialog
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
@@ -22,9 +25,13 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Toast
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
 import java.util.Locale
 
 /**
@@ -169,7 +176,8 @@ class MainActivity : Activity() {
         val chips = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         for ((label, what) in listOf(
             "Panel" to "panel", "Notifikasi" to "notif", "Musik" to "media",
-            "Panggilan" to "call", "Senyap" to "silent", "Rekaman" to "rec", "Unduhan" to "dl",
+            "Panggilan" to "call", "Navigasi" to "nav", "Ojol" to "live", "Fokus" to "pomo",
+            "Senyap" to "silent", "Rekaman" to "rec", "Unduhan" to "dl", "Internet" to "net", "Charging" to "charge",
         )) {
             chips.addView(Ui.pill(this, label, what == "panel") { previewDemo(what) }, Ui.lp(ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 marginEnd = dp(8f)
@@ -285,6 +293,8 @@ class MainActivity : Activity() {
         val detail: String,
         val pref: String?,
         val test: String?,
+        val defOn: Boolean = true,
+        val onToggle: ((Boolean) -> Unit)? = null,
         val extras: ((LinearLayout) -> Unit)? = null,
     )
 
@@ -367,13 +377,89 @@ class MainActivity : Activity() {
                 "Saat charger dicolok, island menampilkan petir hijau dan persen baterai. Saat baterai turun ke 20% dan 10%, " +
                     "island memberi peringatan merah.",
                 Prefs.F_BATTERY, "charge",
+                extras = { box ->
+                    box.addView(toggleRow("Gelombang saat dicas", "Air hijau bergelombang naik sesuai persen baterai di dalam island.", Prefs.F_CHARGE_FX, true, live = true))
+                },
+            ),
+            Feature(
+                "🧭", Ui.BLUE, "Navigasi", "Belokan, jarak, dan nama jalan dari Google Maps / Waze.",
+                "Saat navigasi berjalan, island menampilkan panah belokan dan jarak ke belokan berikutnya terus-menerus, " +
+                    "tanpa perlu membuka Maps. Tarik island untuk melihat instruksi lengkapnya, ketuk untuk kembali ke Maps. " +
+                    "Datanya diambil dari notifikasi navigasi, jadi Maps harus diizinkan menampilkan notifikasi.",
+                Prefs.F_NAV, "nav",
+            ),
+            Feature(
+                "🛵", Ui.GREEN, "Ojol & pesanan", "Status Gojek, Grab, ShopeeFood, Maxim, dan kurir paket.",
+                "Notifikasi status yang menetap dari aplikasi ojol, makanan, dan kurir (misalnya \"Driver menuju lokasimu\" " +
+                    "atau \"Pesanan sedang diantar\") tampil sebagai live activity dengan titik hijau. Kalau aplikasinya " +
+                    "memberi progres, island menampilkan cincin progres. Lengkap tidaknya info tergantung notifikasi aplikasinya; " +
+                    "cek Lainnya → Diagnostik kalau ada yang tidak muncul.",
+                Prefs.F_LIVE, "live",
+            ),
+            Feature(
+                "📶", Ui.TEAL, "Kecepatan internet", "Kecepatan unduh & unggah di island.",
+                "Menampilkan kecepatan internet langsung di island. \"Saat unduh besar\" hanya muncul kalau unduhan lebih " +
+                    "dari 500 KB/s selama beberapa detik, lalu hilang sendiri. \"Selalu\" membuat island terus menampilkannya.",
+                null, "net",
+                extras = { box ->
+                    box.addView(Ui.segmented(this, listOf("Mati", "Saat unduh besar", "Selalu"), Prefs.int(this, Prefs.NET_MODE).coerceIn(0, 2)) {
+                        Prefs.setInt(this, Prefs.NET_MODE, it)
+                    }, Ui.lp().apply { setMargins(dp(16f), dp(10f), dp(16f), dp(10f)) })
+                },
+            ),
+            Feature(
+                "🍅", Ui.RED, "Fokus (Pomodoro)", "Sesi fokus lalu istirahat, dengan hitung mundur di island.",
+                "Mulai dari panel (geser ke halaman 2 → Mulai fokus). Island menghitung mundur waktu fokus; saat selesai " +
+                    "island berbunyi, bergetar, lalu otomatis masuk waktu istirahat. Selama fokus, notifikasi biasa bisa " +
+                    "ditahan supaya tidak mengganggu. Panggilan tetap muncul.",
+                null, "pomo",
+                extras = { box ->
+                    box.addView(Ui.slider(this, "Lama fokus", null, 5, 90, Prefs.int(this, Prefs.POMO_FOCUS), " menit", { Prefs.setInt(this, Prefs.POMO_FOCUS, it) }))
+                    box.addView(Ui.divider(this, 16f))
+                    box.addView(Ui.slider(this, "Lama istirahat", null, 1, 30, Prefs.int(this, Prefs.POMO_BREAK), " menit", { Prefs.setInt(this, Prefs.POMO_BREAK, it) }))
+                    box.addView(Ui.divider(this, 16f))
+                    box.addView(toggleRow("Tahan notifikasi saat fokus", "Notifikasi chat & aplikasi tidak membuka island selama sesi fokus.", Prefs.POMO_HOLD, true))
+                },
+            ),
+            Feature(
+                "📅", Ui.RED, "Agenda", "Acara kalender di panel dan pengingat 10 menit sebelumnya.",
+                "Panel halaman 3 menampilkan acara 24 jam ke depan dari kalender (Google Calendar, Kalender Xiaomi, dll). " +
+                    "10 menit sebelum acara dimulai, island memberi pengingat lalu menghitung mundur sampai acaranya mulai. " +
+                    "Butuh izin membaca kalender.",
+                Prefs.F_AGENDA, null, defOn = false,
+                onToggle = { on ->
+                    if (on && !Agenda.allowed(this)) requestPermissions(arrayOf(Manifest.permission.READ_CALENDAR), REQ_CAL)
+                },
+            ),
+            Feature(
+                "⏳", Ui.ORANGE, "Hitung mundur acara", "Misalnya pertandingan atau konser, sampai ${Prefs.MAX_COUNTDOWNS} acara.",
+                "Acara terdekat tampil di panel halaman 3. Satu jam sebelum waktunya, hitung mundur tampil live di island; " +
+                    "saat waktunya tiba island berbunyi dan menampilkan \"Sudah dimulai!\". Acara yang sudah lewat terhapus sendiri.",
+                null, null,
+                extras = { box -> fillCountdowns(box) },
+            ),
+            Feature(
+                "🙈", Ui.GRAY, "Sembunyikan otomatis", "Saat main game, nonton layar penuh, atau di aplikasi pilihan.",
+                "Island menghilang selama kamu main game atau menonton video layar penuh, lalu muncul lagi setelahnya. " +
+                    "Kamu juga bisa memilih aplikasi tertentu. Panggilan masuk tetap muncul. Deteksi layar penuh memakai " +
+                    "status bar; kalau di aplikasi tertentu tidak terdeteksi, tambahkan aplikasinya ke daftar.",
+                null, null,
+                extras = { box ->
+                    box.addView(toggleRow("Saat layar penuh", "Video, foto, atau aplikasi yang menyembunyikan status bar.", Prefs.HIDE_FULLSCREEN, true))
+                    box.addView(Ui.divider(this, 16f))
+                    box.addView(toggleRow("Saat main game", "Aplikasi yang terdaftar sebagai game di sistem.", Prefs.HIDE_GAMES, true))
+                    box.addView(Ui.divider(this, 16f))
+                    box.addView(linkRow("Pilih aplikasi", "Island disembunyikan setiap kali aplikasi ini dibuka.") {
+                        startActivity(Intent(this, AppsActivity::class.java).putExtra(AppsActivity.EXTRA_HIDE, true))
+                    })
+                },
             ),
             Feature(
                 "✨", Ui.GRAY, "Panel cepat", "Ketuk island yang diam: jam, tombol cepat, musik, favorit, timer.",
                 "Ketuk island saat sedang tidak dipakai untuk membuka panel. Halaman 1 berisi jam, tanggal, baterai, alarm berikutnya, " +
-                    "lima tombol cepat (senter, screenshot, kunci layar, dering/getar, kalender), dan lagu terakhir. Geser panel " +
-                    "ke kiri untuk halaman 2: aplikasi favorit, Recent apps, Pengaturan, dan timer cepat. Panel menutup sendiri " +
-                    "setelah 8 detik tanpa sentuhan.",
+                    "lima tombol cepat (senter, screenshot, kunci layar, dering/getar, kalender), dan lagu terakhir. Geser ke kiri " +
+                    "untuk halaman 2 (aplikasi favorit, Recent apps, Pengaturan, timer cepat, fokus) dan halaman 3 (agenda & hitung " +
+                    "mundur). Panel menutup sendiri setelah 8 detik tanpa sentuhan.",
                 null, "panel",
             ) { box ->
                 box.addView(linkRow("Aplikasi favorit", "Pilih sampai ${Prefs.MAX_FAVS} aplikasi untuk halaman 2 panel.") {
@@ -383,6 +469,14 @@ class MainActivity : Activity() {
                 box.addView(Ui.text(this, "Tekan lama island", 15.5f, Ui.TEXT, true).apply { setPadding(dp(16f), dp(12f), dp(16f), dp(8f)) })
                 box.addView(Ui.segmented(this, longNames, Prefs.int(this, Prefs.LONG_ACTION).coerceIn(0, 4)) {
                     Prefs.setInt(this, Prefs.LONG_ACTION, it)
+                }, Ui.lp().apply { setMargins(dp(16f), 0, dp(16f), dp(10f)) })
+                box.addView(Ui.divider(this, 16f))
+                box.addView(Ui.text(this, "Ketuk dua kali island", 15.5f, Ui.TEXT, true).apply { setPadding(dp(16f), dp(12f), dp(16f), dp(2f)) })
+                box.addView(Ui.text(this, "Berlaku saat island diam atau compact. Kalau dipakai, ketukan biasa sedikit tertunda supaya bisa membedakan ketuk dua kali.", 12.5f, Ui.TEXT3).apply {
+                    setPadding(dp(16f), 0, dp(16f), dp(8f))
+                })
+                box.addView(Ui.segmented(this, listOf("Tidak", "Senter", "Musik", "Screenshot", "Kunci", "Favorit"), Prefs.int(this, Prefs.DOUBLE_ACTION).coerceIn(0, 5)) {
+                    Prefs.setInt(this, Prefs.DOUBLE_ACTION, it)
                 }, Ui.lp().apply { setMargins(dp(16f), 0, dp(16f), dp(10f)) })
                 box.addView(Ui.divider(this, 16f))
                 box.addView(toggleRow("Getar halus", "Getaran kecil setiap kali island disentuh.", Prefs.HAPTIC, true))
@@ -413,8 +507,11 @@ class MainActivity : Activity() {
         val pref = f.pref
         if (pref != null) {
             val sw = IosSwitch(this)
-            sw.setChecked(Prefs.feature(this, pref), false)
-            sw.onChange = { Prefs.setBool(this, pref, it) }
+            sw.setChecked(Prefs.bool(this, pref, f.defOn), false)
+            sw.onChange = {
+                Prefs.setBool(this, pref, it)
+                f.onToggle?.invoke(it)
+            }
             trailing.addView(sw)
         }
         trailing.addView(arrow, Ui.lp(ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(12f) })
@@ -472,6 +569,37 @@ class MainActivity : Activity() {
     // =====================================================================================
 
     private fun buildLook() {
+        page.addView(Ui.section(this, "Kecepatan animasi"))
+        val sp = Ui.card(this)
+        sp.addView(Ui.text(this, "Seberapa cepat island membuka dan menutup. \"Sangat halus\" bergerak pelan dan lembut, \"Kilat\" langsung sigap. Karakter pantulannya tetap sama.", 13f, Ui.TEXT2).apply {
+            setPadding(dp(16f), dp(12f), dp(16f), dp(10f))
+        })
+        sp.addView(Ui.segmented(this, listOf("Sangat halus", "Halus", "Normal", "Cepat", "Kilat"), Prefs.int(this, Prefs.ANIM_SPEED).coerceIn(0, 4)) {
+            Prefs.setInt(this, Prefs.ANIM_SPEED, it)
+            Island.overlay?.applyPrefs()
+            testOnScreen("notif")
+        }, Ui.lp().apply { setMargins(dp(16f), 0, dp(16f), dp(14f)) })
+        page.addView(sp)
+
+        page.addView(Ui.section(this, "Tema island"))
+        val th = Ui.card(this)
+        th.addView(toggleRow("Pakai tema", "Garis cahaya di pinggir island saat terbuka. Pill diam tetap hitam polos.", Prefs.THEME_ON, false, live = true))
+        th.addView(Ui.divider(this, 16f))
+        th.addView(Ui.text(this, "Gaya", 15.5f, Ui.TEXT, true).apply { setPadding(dp(16f), dp(12f), dp(16f), dp(8f)) })
+        th.addView(Ui.segmented(this, listOf("Cahaya putih", "Warna konten", "Pelangi"), Prefs.int(this, Prefs.THEME_STYLE).coerceIn(0, 2)) {
+            Prefs.setInt(this, Prefs.THEME_STYLE, it)
+            Island.overlay?.applyPrefs()
+            testOnScreen("notif")
+        }, Ui.lp().apply { setMargins(dp(16f), 0, dp(16f), dp(6f)) })
+        th.addView(Ui.text(this, "Warna konten: hijau untuk panggilan, merah untuk rekaman, warna sampul untuk musik, dan seterusnya.", 12.5f, Ui.TEXT3).apply {
+            setPadding(dp(16f), 0, dp(16f), dp(10f))
+        })
+        th.addView(Ui.divider(this, 16f))
+        th.addView(toggleRow("Kilau saat ada isi baru", "Pita cahaya menyapu pinggiran island sekali setiap ada notifikasi atau live activity baru.", Prefs.THEME_SHIMMER, true, live = true))
+        th.addView(Ui.divider(this, 16f))
+        th.addView(toggleRow("Warna dari sampul lagu", "Equalizer, progress bar, dan garis tema mengikuti warna sampul lagu.", Prefs.THEME_ALBUM, true, live = true))
+        page.addView(th)
+
         page.addView(Ui.section(this, "Lebar saat terbuka"))
         val size = Ui.card(this)
         size.addView(Ui.text(this, "Dalam persen lebar layar. Island otomatis memakai angka yang sesuai saat tablet diputar. Lepas slider untuk melihat hasilnya di layar.", 13f, Ui.TEXT2).apply {
@@ -533,6 +661,7 @@ class MainActivity : Activity() {
         val items = listOf(
             "Panel" to "panel", "Notifikasi" to "notif", "Musik" to "media", "Panggilan" to "call",
             "Rekaman" to "rec", "Timer" to "timer", "Unduhan" to "dl", "Senyap" to "silent",
+            "Navigasi" to "nav", "Ojol" to "live", "Fokus" to "pomo", "Internet" to "net",
         )
         for (rowItems in items.chunked(4)) {
             val r = LinearLayout(this).apply {
@@ -641,6 +770,80 @@ class MainActivity : Activity() {
         }, 2500L)
     }
 
+    private fun fillCountdowns(box: LinearLayout) {
+        val fmt = SimpleDateFormat("EEE, d MMM yyyy · HH.mm", Locale("id", "ID"))
+        val list = Prefs.countdowns(this)
+        if (list.isEmpty()) {
+            box.addView(Ui.text(this, "Belum ada acara.", 13.5f, Ui.TEXT3).apply { setPadding(dp(16f), dp(12f), dp(16f), dp(4f)) })
+        }
+        list.forEachIndexed { i, cd ->
+            if (i > 0) box.addView(Ui.divider(this, 16f))
+            val del = Ui.text(this, "Hapus", 14f, Ui.RED, true).apply {
+                setPadding(dp(10f), dp(6f), dp(4f), dp(6f))
+                setOnClickListener {
+                    Prefs.saveCountdowns(this@MainActivity, Prefs.countdowns(this@MainActivity).filter { it.at != cd.at || it.name != cd.name })
+                    showTab(1)
+                }
+            }
+            box.addView(Ui.row(this, null, 0, cd.name, fmt.format(Date(cd.at)), del))
+        }
+        val add = Ui.hbox(this).apply { setPadding(dp(16f), dp(8f), dp(16f), dp(12f)) }
+        add.addView(Ui.pill(this, "+  Tambah acara", true) { addCountdown() })
+        box.addView(add)
+    }
+
+    private fun addCountdown() {
+        if (Prefs.countdowns(this).size >= Prefs.MAX_COUNTDOWNS) {
+            toast("Maksimal ${Prefs.MAX_COUNTDOWNS} acara. Hapus salah satu dulu.")
+            return
+        }
+        val input = EditText(this).apply {
+            hint = "Nama acara, mis. Persib vs Persija"
+            setTextColor(Ui.TEXT)
+            setHintTextColor(Ui.TEXT3)
+            isSingleLine = true
+        }
+        val wrap = FrameLayout(this).apply {
+            setPadding(dp(20f), dp(8f), dp(20f), 0)
+            addView(input)
+        }
+        val theme = android.R.style.Theme_DeviceDefault_Dialog_Alert
+        AlertDialog.Builder(this, theme)
+            .setTitle("Hitung mundur baru")
+            .setView(wrap)
+            .setNegativeButton("Batal", null)
+            .setPositiveButton("Pilih tanggal") { _, _ ->
+                val name = input.text.toString().trim().ifEmpty { "Acara" }
+                val now = Calendar.getInstance()
+                DatePickerDialog(this, theme, { _, y, m, d ->
+                    TimePickerDialog(this, theme, { _, hh, mm ->
+                        val t = Calendar.getInstance().apply {
+                            set(y, m, d, hh, mm, 0)
+                            set(Calendar.MILLISECOND, 0)
+                        }.timeInMillis
+                        if (t <= System.currentTimeMillis()) {
+                            toast("Waktunya sudah lewat")
+                        } else {
+                            Prefs.saveCountdowns(this, (Prefs.countdowns(this) + CountdownItem(name, t)).sortedBy { it.at })
+                            toast("\"$name\" ditambahkan")
+                            showTab(1)
+                        }
+                    }, now.get(Calendar.HOUR_OF_DAY), now.get(Calendar.MINUTE), true).show()
+                }, now.get(Calendar.YEAR), now.get(Calendar.MONTH), now.get(Calendar.DAY_OF_MONTH)).show()
+            }
+            .show()
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_CAL) {
+            val ok = grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED
+            Prefs.setBool(this, Prefs.F_AGENDA, ok)
+            if (!ok) toast("Izin kalender ditolak, Agenda tetap mati")
+            showTab(tab)
+        }
+    }
+
     private fun startFallback() {
         if (Island.a11yActive) {
             toast("Mode Aksesibilitas sudah aktif, tidak perlu mode cadangan")
@@ -681,6 +884,8 @@ class MainActivity : Activity() {
         override fun onIslandHaptic(strong: Boolean) {}
         override fun onPanel(code: Int) {}
         override fun onPanelSeek(fraction: Float) {}
+        override fun doubleTapEnabled(): Boolean = false
+        override fun onIslandDoubleTap() {}
     }
 
     private fun sample(what: String): IslandContent? {
@@ -722,6 +927,22 @@ class MainActivity : Activity() {
                         key = "p-ring" + System.nanoTime(), accent = C_GRAY, variant = 0)
                 }
             }
+            "nav" -> IslandContent(
+                kind = Kind.NAV, icon = null, glyph = "↱", title = "200 m", text = "Belok kanan ke Jl. Asia Afrika",
+                key = "p-nav", accent = C_BLUE,
+            )
+            "live" -> IslandContent(
+                kind = Kind.LIVE, icon = icon, title = "Driver menuju lokasimu", text = "Budi · Honda Beat · D 1234 ABC · 3 menit",
+                key = "p-live", accent = C_GREEN, progress = 0.4f,
+            )
+            "net" -> IslandContent(
+                kind = Kind.NET, icon = null, glyph = "📶", title = "↓ 12.4 MB/s", text = "↑ 320 KB/s  ·  Kecepatan internet",
+                key = "p-net", accent = C_TEAL,
+            )
+            "pomo" -> IslandContent(
+                kind = Kind.TIMER, icon = null, glyph = "🍅", title = "Fokus", text = "25 menit · notifikasi ditahan",
+                key = "p-pomo", accent = C_RED, chronoBase = System.currentTimeMillis() + 25 * 60_000L, countDown = true,
+            )
             "charge" -> IslandContent(
                 kind = Kind.CHARGING, icon = null, title = "Mengisi daya", text = "62%", key = "p-charge", progress = 0.62f,
             )
@@ -750,7 +971,8 @@ class MainActivity : Activity() {
             return
         }
         val c = sample(what) ?: return
-        val live = c.kind == Kind.MEDIA || c.kind == Kind.TIMER || c.kind == Kind.PROGRESS
+        val live = c.kind == Kind.MEDIA || c.kind == Kind.TIMER || c.kind == Kind.PROGRESS ||
+            c.kind == Kind.NAV || c.kind == Kind.LIVE || c.kind == Kind.NET
         if (live) {
             v.show(Mode.COMPACT, c)
             later(1500L) { v.show(Mode.EXPANDED, c) }
@@ -809,8 +1031,23 @@ class MainActivity : Activity() {
             }
             "charge" -> sample("charge")?.let { o.onCharging(it) }
             "silent" -> sample("silent")?.let { o.onSystem(it, 2200L) }
+            "pomo" -> o.extras.startFocus()
+            "nav", "live", "net" -> sample(what)?.let { c ->
+                val id = "test-$what"
+                o.onLive(
+                    IslandContent(
+                        kind = c.kind, icon = c.icon, glyph = c.glyph, title = c.title, text = c.text, key = id, id = id,
+                        accent = c.accent, progress = c.progress,
+                    )
+                )
+                h.postDelayed({ Island.overlay?.removeLive(id) }, 12_000L)
+            }
         }
     }
 
     private fun toast(t: String) = Toast.makeText(this, t, Toast.LENGTH_LONG).show()
+
+    private companion object {
+        const val REQ_CAL = 2
+    }
 }

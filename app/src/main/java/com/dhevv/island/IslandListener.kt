@@ -43,6 +43,16 @@ class IslandListener : NotificationListenerService() {
         val INCOMING_WORDS = listOf("masuk", "memanggil", "berdering", "incoming", "ringing", "calling")
         val ONGOING_WORDS = listOf("berlangsung", "sedang dalam", "ongoing", "in call", "tersambung", "connected")
         val MISSED_WORDS = listOf("tak terjawab", "tidak terjawab", "missed")
+        val NAV_PKGS = listOf("com.google.android.apps.maps", "com.waze", "com.here.app", "com.sygic", "ru.yandex.yandexnavi", "com.mapbox", "com.petalmaps")
+        val LIVE_PKGS = listOf(
+            "com.gojek.", "com.gojek.app", "com.grabtaxi.passenger", "com.grab.", "com.shopee.id", "com.shopee.foody",
+            "com.maxim", "sinet.startup.indriver", "com.tokopedia", "com.lazada", "com.traveloka", "com.mcdonalds",
+            "com.anteraja", "com.jet.", "com.jnt", "com.sicepat",
+        )
+        val LIVE_WORDS = listOf(
+            "driver", "pengemudi", "pesanan", "diantar", "dijemput", "menuju", "dalam perjalanan",
+            "sedang disiapkan", "kurir", "paket", "on the way", "arriving",
+        )
     }
 
     private var msm: MediaSessionManager? = null
@@ -238,7 +248,24 @@ class IslandListener : NotificationListenerService() {
             return
         }
 
-        // 2. timer / stopwatch / perekam
+        // 2. navigasi (Google Maps, Waze, dll.)
+        val isNav = ongoing && (n.category == "navigation" || NAV_PKGS.any { pkg.startsWith(it) })
+        if (isNav) {
+            if (!Prefs.feature(this, Prefs.F_NAV)) return
+            note(sbn.key, "$appName · navigasi → live di island")
+            val arrow = largeIcon(n)
+            post {
+                it.onLive(
+                    IslandContent(
+                        kind = Kind.NAV, icon = arrow ?: appIcon, title = title.ifEmpty { appName }, text = text,
+                        key = sbn.key, accent = C_BLUE, expandOnStart = !initial, onOpen = open,
+                    )
+                )
+            }
+            return
+        }
+
+        // 2b. timer / stopwatch / perekam
         if (ongoing && chrono) {
             if (!Prefs.feature(this, Prefs.F_TIMER)) return
             note(sbn.key, "$appName · timer/stopwatch → live di island")
@@ -256,10 +283,30 @@ class IslandListener : NotificationListenerService() {
             return
         }
 
-        // 3. unduhan / upload / instalasi
         val max = ex.getInt(Notification.EXTRA_PROGRESS_MAX, 0)
         val prog = ex.getInt(Notification.EXTRA_PROGRESS, 0)
         val indeterminate = ex.getBoolean(Notification.EXTRA_PROGRESS_INDETERMINATE)
+
+        // 2c. status ojol / pesanan / paket (Gojek, Grab, ShopeeFood, Maxim, dll.)
+        val isLive = ongoing && (LIVE_PKGS.any { pkg.startsWith(it) } || LIVE_WORDS.any { lower.contains(it) })
+        if (isLive) {
+            if (!Prefs.feature(this, Prefs.F_LIVE)) return
+            note(sbn.key, "$appName · status pesanan → live di island")
+            val avatar = largeIcon(n)
+            post {
+                it.onLive(
+                    IslandContent(
+                        kind = Kind.LIVE, icon = avatar ?: appIcon, badge = if (avatar != null) appIcon else null,
+                        title = title.ifEmpty { appName }, text = text, key = sbn.key, accent = C_GREEN,
+                        progress = if (max > 0 && !indeterminate) prog.toFloat() / max else -1f,
+                        actions = actions(n, appName), expandOnStart = !initial, onOpen = open,
+                    )
+                )
+            }
+            return
+        }
+
+        // 3. unduhan / upload / instalasi
         if (max > 0 && !indeterminate) {
             if (!Prefs.feature(this, Prefs.F_PROGRESS)) return
             note(sbn.key, "$appName · progres → live di island")

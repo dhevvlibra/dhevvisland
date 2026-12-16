@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Dhev Island</string>
-    <string name="a11y_desc">Dipakai hanya untuk menampilkan Dynamic Island di atas status bar supaya animasinya mulus dan bisa ditap. Aplikasi ini tidak membaca isi layar.</string>
+    <string name="a11y_desc">Dipakai untuk menampilkan Dynamic Island di atas status bar supaya animasinya mulus dan bisa ditap, serta mengenali nama aplikasi yang sedang dibuka agar island bisa disembunyikan saat main game atau menonton layar penuh. Aplikasi ini tidak membaca isi layar.</string>
 </resources>

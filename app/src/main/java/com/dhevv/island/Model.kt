@@ -18,13 +18,14 @@ import android.graphics.drawable.Drawable
  * PROGRESS     : unduhan, upload, instalasi — notifikasi ongoing yang pakai progress bar
  * CHARGING / BATTERY / RINGER / DEVICE : event sistem
  */
-enum class Kind { NOTIFICATION, CALL, MEDIA, TIMER, PROGRESS, CHARGING, BATTERY, RINGER, DEVICE, PANEL }
+enum class Kind { NOTIFICATION, CALL, MEDIA, TIMER, PROGRESS, CHARGING, BATTERY, RINGER, DEVICE, PANEL, NAV, LIVE, NET }
 
 val C_GREEN = Color.argb(255, 48, 209, 88)
 val C_ORANGE = Color.argb(255, 255, 159, 10)
 val C_BLUE = Color.argb(255, 10, 132, 255)
 val C_RED = Color.argb(255, 255, 69, 58)
 val C_GRAY = Color.argb(255, 180, 180, 188)
+val C_TEAL = Color.argb(255, 64, 200, 224)
 
 class IslandAction(val label: String, val perform: () -> Unit)
 
@@ -67,6 +68,8 @@ class IslandContent(
     internal var iconBig: Bitmap? = null
     internal var badgeBmp: Bitmap? = null
     internal var since = 0L
+    internal var artColor = 0 // warna dominan sampul lagu (0 = belum ada)
+    internal var compactLabel: String? = null
 }
 
 /** Lagu terakhir yang diputar (untuk tombol "lanjutkan" di panel). */
@@ -91,7 +94,16 @@ class PanelState(
     val media: IslandContent? = null,   // musik yang sedang aktif (kalau ada)
     val liked: Boolean = false,
     val timerEnd: Long = 0L,
+    val focusPhase: Int = 0,            // 0 tidak ada, 1 fokus, 2 istirahat
+    val focusEnd: Long = 0L,
+    val agenda: List<AgendaItem> = emptyList(),
+    val agendaAllowed: Boolean = false,
+    val countdown: CountdownItem? = null,
 )
+
+class AgendaItem(val id: Long, val title: String, val begin: Long, val allDay: Boolean)
+
+class CountdownItem(val name: String, val at: Long)
 
 object PanelCode {
     const val CLOCK = 1
@@ -113,6 +125,10 @@ object PanelCode {
     const val M_NEXT = 17
     const val M_LIKE = 18
     const val SETTINGS = 19
+    const val FOCUS = 20
+    const val FOCUS_STOP = 21
+    const val AGENDA = 22
+    const val COUNTDOWN = 23
     const val FAV0 = 100
 }
 

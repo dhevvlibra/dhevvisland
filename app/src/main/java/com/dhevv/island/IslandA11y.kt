@@ -3,6 +3,7 @@ package com.dhevv.island
 import android.accessibilityservice.AccessibilityService
 import android.content.Intent
 import android.view.accessibility.AccessibilityEvent
+import android.view.inputmethod.InputMethodManager
 
 /**
  * Host TERBAIK: window TYPE_ACCESSIBILITY_OVERLAY.
@@ -14,6 +15,7 @@ import android.view.accessibility.AccessibilityEvent
 class IslandA11y : AccessibilityService() {
 
     private var overlay: IslandOverlay? = null
+    private var imePkgs: Set<String> = emptySet()
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -22,13 +24,24 @@ class IslandA11y : AccessibilityService() {
             stopService(Intent(this, IslandService::class.java))
         } catch (_: Exception) {
         }
+        imePkgs = try {
+            getSystemService(InputMethodManager::class.java).enabledInputMethodList.map { it.packageName }.toSet()
+        } catch (_: Exception) {
+            emptySet()
+        }
         val o = IslandOverlay(this, a11y = true)
         overlay = o
         Island.overlay = o
         o.start()
     }
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
+    /** Hanya nama paket aplikasi yang sedang di depan (untuk sembunyi otomatis). Isi layar tidak dibaca. */
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (event == null || event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
+        val pkg = event.packageName?.toString() ?: return
+        if (pkg == packageName || pkg == "com.android.systemui" || pkg == "android" || pkg in imePkgs) return
+        overlay?.setForegroundApp(pkg)
+    }
 
     override fun onInterrupt() {}
 

@@ -26,6 +26,7 @@ class AppsActivity : Activity() {
 
     companion object {
         const val EXTRA_FAV = "fav"
+        const val EXTRA_HIDE = "hide"
     }
 
     private class App(val pkg: String, val label: String, val row: View)
@@ -33,6 +34,7 @@ class AppsActivity : Activity() {
     private val rows = ArrayList<App>()
     private lateinit var counter: TextView
     private var favMode = false
+    private var hideMode = false
 
     private fun dp(v: Float) = Ui.dp(this, v)
 
@@ -41,6 +43,7 @@ class AppsActivity : Activity() {
         window.statusBarColor = Ui.BG
         window.navigationBarColor = Ui.BG
         favMode = intent.getBooleanExtra(EXTRA_FAV, false)
+        hideMode = !favMode && intent.getBooleanExtra(EXTRA_HIDE, false)
 
         val root = Ui.vbox(this)
         root.setPadding(dp(20f), dp(26f), dp(20f), dp(40f))
@@ -49,12 +52,25 @@ class AppsActivity : Activity() {
             setPadding(0, 0, 0, dp(14f))
             setOnClickListener { finish() }
         })
-        root.addView(Ui.text(this, if (favMode) "Aplikasi favorit" else "Aplikasi yang tampil", 28f, Ui.TEXT, true))
         root.addView(
             Ui.text(
                 this,
-                if (favMode) "Pilih sampai ${Prefs.MAX_FAVS} aplikasi. Muncul di halaman 2 panel (ketuk island yang diam, lalu geser ke kiri)."
-                else "Matikan aplikasi yang tidak ingin muncul di island. Berlaku untuk notifikasi, musik, timer, panggilan, dan unduhan.",
+                when {
+                    favMode -> "Aplikasi favorit"
+                    hideMode -> "Sembunyikan di aplikasi"
+                    else -> "Aplikasi yang tampil"
+                },
+                28f, Ui.TEXT, true,
+            )
+        )
+        root.addView(
+            Ui.text(
+                this,
+                when {
+                    favMode -> "Pilih sampai ${Prefs.MAX_FAVS} aplikasi. Muncul di halaman 2 panel (ketuk island yang diam, lalu geser ke kiri)."
+                    hideMode -> "Island menghilang setiap kali aplikasi yang dinyalakan di sini sedang dibuka, lalu muncul lagi saat kamu keluar. Panggilan masuk tetap tampil."
+                    else -> "Matikan aplikasi yang tidak ingin muncul di island. Berlaku untuk notifikasi, musik, timer, panggilan, dan unduhan."
+                },
                 14f, Ui.TEXT2,
             ).apply { setPadding(0, dp(6f), 0, dp(14f)) }
         )
@@ -122,11 +138,21 @@ class AppsActivity : Activity() {
     private fun populate(card: LinearLayout, apps: List<Triple<String, String, Drawable?>>) {
         val excluded = Prefs.excluded(this)
         val favs = Prefs.favorites(this)
+        val hidden = Prefs.hiddenApps(this)
         apps.forEachIndexed { i, (pkg, label, icon) ->
             val sw = IosSwitch(this)
-            sw.setChecked(if (favMode) pkg in favs else pkg !in excluded, false)
+            sw.setChecked(
+                when {
+                    favMode -> pkg in favs
+                    hideMode -> pkg in hidden
+                    else -> pkg !in excluded
+                },
+                false,
+            )
             sw.onChange = { on ->
-                if (favMode) {
+                if (hideMode) {
+                    Prefs.setHiddenApp(this, pkg, on)
+                } else if (favMode) {
                     if (!Prefs.setFavorite(this, pkg, on)) {
                         sw.setChecked(false, true)
                         Toast.makeText(this, "Maksimal ${Prefs.MAX_FAVS} aplikasi favorit", Toast.LENGTH_SHORT).show()
@@ -163,6 +189,8 @@ class AppsActivity : Activity() {
     private fun updateCounter() {
         counter.text = if (favMode) {
             "FAVORIT  ·  ${Prefs.favorites(this).size} DARI ${Prefs.MAX_FAVS}"
+        } else if (hideMode) {
+            "${Prefs.hiddenApps(this).count { h -> rows.any { it.pkg == h } }} APLIKASI DISEMBUNYIKAN"
         } else {
             val off = Prefs.excluded(this).count { ex -> rows.any { it.pkg == ex } }
             "${rows.size - off} DARI ${rows.size} APLIKASI TAMPIL"

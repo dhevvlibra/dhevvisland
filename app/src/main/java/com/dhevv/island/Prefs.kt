@@ -29,6 +29,22 @@ object Prefs {
     const val F_DEVICE = "fDevice"
     const val F_BATTERY = "fBattery"
     const val F_RECORD = "fRecord"
+    const val F_NAV = "fNav"
+    const val F_LIVE = "fLive"
+    const val F_CHARGE_FX = "fChargeFx"
+    const val F_AGENDA = "fAgendaOn"       // default MATI (butuh izin kalender)
+    const val HIDE_FULLSCREEN = "fHideFull"
+    const val HIDE_GAMES = "fHideGames"
+    const val POMO_HOLD = "fPomoHold"
+    const val THEME_ON = "themeOn"         // default MATI
+    const val THEME_SHIMMER = "fThemeShimmer"
+    const val THEME_ALBUM = "fThemeAlbum"
+    const val THEME_STYLE = "themeStyle"   // 0 cahaya putih, 1 warna konten, 2 pelangi
+    const val ANIM_SPEED = "animSpeed"     // 0 sangat halus .. 4 kilat
+    const val NET_MODE = "netMode"         // 0 mati, 1 saat unduh besar, 2 selalu
+    const val DOUBLE_ACTION = "doubleAction" // 0 tidak ada, 1 senter, 2 putar/jeda, 3 screenshot, 4 kunci, 5 favorit pertama
+    const val POMO_FOCUS = "pomoFocus"
+    const val POMO_BREAK = "pomoBreak"
     const val HAPTIC = "fHaptic"
     const val LONG_ACTION = "longAction" // 0 tidak ada, 1 screenshot, 2 senter, 3 kunci layar, 4 buka panel
 
@@ -40,6 +56,7 @@ object Prefs {
         TOP to 6, PILL_W to 110, PILL_H to 30,
         EXP_PORT to 58, EXP_LAND to 44, NOTIF_SEC to 5,
         SHADOW to 60, BLUR to 50, LONG_ACTION to 1,
+        ANIM_SPEED to 2, POMO_FOCUS to 25, POMO_BREAK to 5,
     )
 
     private fun sp(c: Context) = c.getSharedPreferences("island", Context.MODE_PRIVATE)
@@ -65,6 +82,32 @@ object Prefs {
         }
         sp(c).edit().putString(FAVS, l.joinToString(",")).apply()
         return true
+    }
+
+    // ---- aplikasi tempat island disembunyikan
+    private const val HIDE_APPS = "hideApps"
+
+    fun hiddenApps(c: Context): Set<String> = sp(c).getStringSet(HIDE_APPS, null)?.toSet() ?: emptySet()
+
+    fun setHiddenApp(c: Context, pkg: String, hide: Boolean) {
+        val s = hiddenApps(c).toMutableSet()
+        if (hide) s.add(pkg) else s.remove(pkg)
+        sp(c).edit().putStringSet(HIDE_APPS, s).apply()
+    }
+
+    // ---- hitung mundur acara (maks 3)
+    private const val COUNTDOWNS = "countdowns"
+    const val MAX_COUNTDOWNS = 3
+
+    fun countdowns(c: Context): List<CountdownItem> =
+        (sp(c).getString(COUNTDOWNS, "") ?: "").split('\u001E').mapNotNull { e ->
+            val p = e.split('\u001F')
+            if (p.size == 2) p[1].toLongOrNull()?.let { CountdownItem(p[0], it) } else null
+        }.sortedBy { it.at }
+
+    fun saveCountdowns(c: Context, list: List<CountdownItem>) {
+        val s = list.take(MAX_COUNTDOWNS).joinToString("\u001E") { it.name.replace('\u001E', ' ').replace('\u001F', ' ') + "\u001F" + it.at }
+        sp(c).edit().putString(COUNTDOWNS, s).apply()
     }
 
     fun excluded(c: Context): Set<String> = sp(c).getStringSet(EXCLUDED, null)?.toSet() ?: emptySet()
