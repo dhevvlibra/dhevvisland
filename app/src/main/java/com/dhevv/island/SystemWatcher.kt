@@ -7,6 +7,8 @@ import android.content.IntentFilter
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.media.AudioRecordingConfiguration
+import android.media.MediaRecorder
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Handler
@@ -26,6 +28,23 @@ class SystemWatcher(private val ctx: Context, private val o: IslandOverlay) {
     private var started = 0L
     private var lastLevel = -1
     private val recent = HashMap<String, Long>()
+
+    // ---- rekaman (mikrofon dipakai aplikasi apa pun)
+    private var rawRec = false
+    private var recShown = false
+    private var lastRecChange = 0L
+    private val recConfirm = Runnable {
+        if (rawRec && !recShown) {
+            recShown = true
+            o.onRecording(System.currentTimeMillis() - 600L, true)
+        }
+    }
+    private val ringerTask = Runnable { showRinger() }
+    private val recCb = object : AudioManager.AudioRecordingCallback() {
+        override fun onRecordingConfigChanged(configs: MutableList<AudioRecordingConfiguration>?) {
+            onRecordings(configs ?: emptyList(), false)
+        }
+    }
 
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
@@ -63,6 +82,11 @@ class SystemWatcher(private val ctx: Context, private val o: IslandOverlay) {
             am.registerAudioDeviceCallback(deviceCb, main)
         } catch (_: Exception) {
         }
+        try {
+            am.registerAudioRecordingCallback(recCb, main)
+            onRecordings(am.activeRecordingConfigurations, true)
+        } catch (_: Exception) {
+        }
     }
 
     fun stop() {
@@ -74,6 +98,12 @@ class SystemWatcher(private val ctx: Context, private val o: IslandOverlay) {
             am.unregisterAudioDeviceCallback(deviceCb)
         } catch (_: Exception) {
         }
+        try {
+            am.unregisterAudioRecordingCallback(recCb)
+        } catch (_: Exception) {
+        }
+        main.removeCallbacks(recConfirm)
+        main.removeCallbacks(ringerTask)
     }
 
     // ------------------------------------------------------------------ baterai
@@ -127,8 +157,58 @@ class SystemWatcher(private val ctx: Context, private val o: IslandOverlay) {
 
     // ------------------------------------------------------------------ dering
 
+    // ------------------------------------------------------------------ rekaman
+
+    /** Sumber suara yang berarti "pengguna sedang merekam" (bukan asisten suara / panggilan). */
+    private fun userRecording(c: AudioRecordingConfiguration): Boolean {
+        if (Build.VERSION.SDK_INT >= 29 && c.isClientSilenced) return false
+        return when (c.clientAudioSource) {
+            MediaRecorder.AudioSource.MIC,
+            MediaRecorder.AudioSource.DEFAULT,
+            MediaRecorder.AudioSource.CAMCORDER,
+            MediaRecorder.AudioSource.UNPROCESSED,
+            MediaRecorder.AudioSource.VOICE_PERFORMANCE -> true
+            else -> false
+        }
+    }
+
+    private fun onRecordings(list: List<AudioRecordingConfiguration>, initial: Boolean) {
+        val active = list.any { userRecording(it) }
+        if (active == rawRec) return
+        rawRec = active
+        lastRecChange = SystemClock.elapsedRealtime()
+        main.removeCallbacks(ringerTask) // aplikasi perekam sering mengubah mode dering sendiri
+        if (active) {
+            if (!Prefs.feature(ctx, Prefs.F_RECORD)) return
+            Island.log("Mikrofon mulai dipakai → Sedang merekam")
+            if (initial) {
+                recShown = true
+                o.onRecording(System.currentTimeMillis(), false)
+            } else {
+                main.postDelayed(recConfirm, 600L) // abaikan cek mikrofon sekilas
+            }
+        } else {
+            main.removeCallbacks(recConfirm)
+            if (recShown) {
+                recShown = false
+                Island.log("Mikrofon berhenti → rekaman selesai")
+                o.onRecordingStopped()
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ dering
+
+    /** Ditunda sebentar: kalau ternyata dipicu aplikasi perekam, pop-up dering tidak ditampilkan. */
     private fun onRinger() {
         if (!Prefs.feature(ctx, Prefs.F_RINGER)) return
+        main.removeCallbacks(ringerTask)
+        if (SystemClock.elapsedRealtime() - lastRecChange < 4000L) return
+        main.postDelayed(ringerTask, 700L)
+    }
+
+    private fun showRinger() {
+        if (SystemClock.elapsedRealtime() - lastRecChange < 4000L || rawRec) return
         val (glyph, title, text, color) = when (am.ringerMode) {
             AudioManager.RINGER_MODE_SILENT -> Quad("🔕", "Mode Senyap", "Semua suara dimatikan", C_ORANGE)
             AudioManager.RINGER_MODE_VIBRATE -> Quad("📳", "Mode Getar", "Hanya getar", C_ORANGE)

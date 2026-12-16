@@ -120,4 +120,13 @@ object Island {
     var a11yActive = false
     var pendingReply: PendingReply? = null
     var lastMedia: LastMedia? = null
+
+    /** Riwayat deteksi terakhir (untuk layar Diagnostik). */
+    val events = ArrayDeque<String>()
+
+    fun log(msg: String) {
+        val t = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date())
+        events.addFirst("$t  $msg")
+        while (events.size > 40) events.removeLast()
+    }
 }

@@ -1,35 +1,50 @@
 package com.dhevv.island
 
 import android.Manifest
+import android.animation.LayoutTransition
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
 import android.view.Gravity
 import android.view.View
-import android.widget.Button
+import android.view.ViewGroup
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
-import android.widget.SeekBar
-import android.widget.Switch
-import android.widget.TextView
 import android.widget.Toast
 import java.util.Locale
 
+/**
+ * Layar pengaturan: hitam elegan, 4 tab.
+ *  Beranda  : pratinjau island hidup, status & langkah persiapan, cara pakai
+ *  Fitur    : setiap fitur dengan penjelasan lengkap, opsi, dan tombol coba
+ *  Tampilan : ukuran, pill, efek
+ *  Lainnya  : tes di layar, performa, mode cadangan, diagnostik, tentang
+ */
 class MainActivity : Activity() {
 
-    private lateinit var status: TextView
-    private val longNames = arrayOf("Tidak ada", "Screenshot", "Senter", "Kunci layar", "Buka panel")
-    private val bgColor = Color.argb(255, 11, 11, 15)
-    private val handler = Handler(Looper.getMainLooper())
+    private val h = Handler(Looper.getMainLooper())
+    private lateinit var page: LinearLayout
+    private lateinit var headerChip: FrameLayout
+    private var tab = 0
+    private var preview: IslandView? = null
+    private var previewToken = 0
+    private var diagList: LinearLayout? = null
+    private val longNames = listOf("Tidak ada", "Screenshot", "Senter", "Kunci", "Panel")
+
     private val clearTestMedia = Runnable { Island.overlay?.onMedia(null) }
     private val clearTestTimer = Runnable { Island.overlay?.removeLive("test-timer") }
     private var dlProgress = 0
@@ -48,333 +63,705 @@ class MainActivity : Activity() {
                     key = "test-dl", accent = C_BLUE, progress = dlProgress / 100f,
                 )
             )
-            handler.postDelayed(this, 300L)
+            h.postDelayed(this, 300L)
         }
     }
 
+    private fun dp(v: Float) = Ui.dp(this, v)
+
+    // =====================================================================================
+    //  Kerangka
+    // =====================================================================================
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.statusBarColor = bgColor
-        window.navigationBarColor = bgColor
+        window.statusBarColor = Ui.BG
+        window.navigationBarColor = Ui.BG
 
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(28), dp(20), dp(28))
+        val root = Ui.vbox(this)
+        root.setPadding(dp(20f), dp(26f), dp(20f), dp(40f))
+
+        val head = Ui.hbox(this)
+        val titles = Ui.vbox(this)
+        titles.addView(Ui.text(this, "Dhev Island", 30f, Ui.TEXT, true))
+        titles.addView(Ui.text(this, "Dynamic Island untuk tablet kamu", 14f, Ui.TEXT2))
+        head.addView(titles, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        headerChip = FrameLayout(this)
+        head.addView(headerChip)
+        root.addView(head)
+
+        val tabs = Ui.segmented(this, listOf("Beranda", "Fitur", "Tampilan", "Lainnya"), 0) { showTab(it) }
+        root.addView(tabs, Ui.lp().apply { topMargin = dp(18f) })
+
+        page = Ui.vbox(this)
+        page.layoutTransition = LayoutTransition().apply { enableTransitionType(LayoutTransition.CHANGING) }
+        root.addView(page, Ui.lp().apply { topMargin = dp(6f) })
+
+        val scroll = ScrollView(this).apply {
+            setBackgroundColor(Ui.BG)
+            isVerticalScrollBarEnabled = false
         }
-
-        root.addView(TextView(this).apply {
-            text = "Dynamic Island"
-            textSize = 28f
-            setTextColor(Color.WHITE)
-            typeface = Typeface.DEFAULT_BOLD
-        })
-        root.addView(label("Untuk semua aplikasi: notifikasi & balas cepat, musik, panggilan, timer, unduhan, dan event sistem."))
-
-        status = TextView(this).apply {
-            setTextColor(Color.WHITE)
-            textSize = 15f
-            setPadding(0, dp(16), 0, dp(8))
-        }
-        root.addView(status)
-
-        // ------------------------------------------------------------ setup
-        root.addView(header("1. MODE TERBAIK (disarankan)"))
-        root.addView(label(
-            "Lewat Aksesibilitas: island tampil di atas status bar dan bisa ditap. " +
-                "Kalau tombolnya tidak bisa dinyalakan: Info aplikasi → ⋮ → Izinkan setelan terbatas."
-        ))
-        root.addView(button("Buka Aksesibilitas → aktifkan Dhev Island") {
-            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-        })
-        root.addView(button("Buka Info aplikasi (setelan terbatas)") {
-            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
-        })
-
-        root.addView(header("2. IZIN WAJIB"))
-        root.addView(button("Izinkan akses notifikasi (semua aplikasi & musik)") {
-            startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-        })
-        root.addView(button("Izinkan notifikasi aplikasi ini (Android 13+)") {
-            if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
-        })
-        root.addView(button("Bebaskan dari penghemat baterai") {
-            startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
-        })
-
-        // ------------------------------------------------------------ fitur
-        root.addView(header("FITUR"))
-        root.addView(toggle("Musik & video (semua pemutar)", Prefs.F_MEDIA, true))
-        root.addView(toggle("Panggilan masuk & panggilan berjalan", Prefs.F_CALL, true))
-        root.addView(toggle("Timer, stopwatch & perekam", Prefs.F_TIMER, true))
-        root.addView(toggle("Unduhan, upload & instalasi", Prefs.F_PROGRESS, true))
-        root.addView(toggle("Mode dering / getar / senyap", Prefs.F_RINGER, true))
-        root.addView(toggle("Headset & earbuds Bluetooth", Prefs.F_DEVICE, true))
-        root.addView(toggle("Charging & baterai lemah", Prefs.F_BATTERY, true))
-        root.addView(toggle("Tampilkan juga notifikasi senyap", Prefs.SHOW_SILENT, false))
-        root.addView(toggle("Sembunyikan isi pesan (privasi)", Prefs.HIDE_CONTENT, false))
-        root.addView(button("Pilih aplikasi yang tampil…") {
-            startActivity(Intent(this, AppsActivity::class.java))
-        })
-
-        // ------------------------------------------------------------ panel
-        root.addView(header("PANEL & SENTUHAN"))
-        root.addView(label(
-            "Ketuk island saat sedang tidak dipakai untuk membuka panel: jam, baterai, tombol cepat, " +
-                "aplikasi favorit, lagu terakhir, dan timer cepat."
-        ))
-        root.addView(button("Pilih aplikasi favorit (maks ${Prefs.MAX_FAVS})…") {
-            startActivity(Intent(this, AppsActivity::class.java).putExtra(AppsActivity.EXTRA_FAV, true))
-        })
-        root.addView(Button(this).apply {
-            isAllCaps = false
-            text = "Tekan lama island: " + longNames[Prefs.int(this@MainActivity, Prefs.LONG_ACTION).coerceIn(0, 4)]
-            setOnClickListener {
-                val next = (Prefs.int(this@MainActivity, Prefs.LONG_ACTION) + 1) % longNames.size
-                Prefs.setInt(this@MainActivity, Prefs.LONG_ACTION, next)
-                text = "Tekan lama island: " + longNames[next]
-            }
-        })
-        root.addView(toggle("Getar halus saat menyentuh island", Prefs.HAPTIC, true))
-        root.addView(button("Tes panel") {
-            val o = Island.overlay
-            if (o == null) toast("Aktifkan island dulu") else o.openPanel()
-        })
-
-        // ------------------------------------------------------------ ukuran
-        root.addView(header("UKURAN"))
-        root.addView(label("Lebar saat island terbuka, dalam persen lebar layar. Otomatis pindah saat tablet diputar."))
-        root.addView(slider("Lebar terbuka – potret", Prefs.EXP_PORT, 40, 95, "%") { test("notif") })
-        root.addView(slider("Lebar terbuka – lanskap", Prefs.EXP_LAND, 25, 80, "%") { test("notif") })
-        root.addView(header("EFEK"))
-        root.addView(label("Blur: layar di belakang jadi buram halus saat island terbuka (Android 12+, mati otomatis saat hemat baterai). 0 = mati."))
-        root.addView(slider("Blur latar saat terbuka", Prefs.BLUR, 0, 100, "%") { test("notif") })
-        root.addView(slider("Bayangan di sekitar island", Prefs.SHADOW, 0, 100, "%") { test("notif") })
-        root.addView(label(blurStatus()))
-        root.addView(header("LAINNYA"))
-        root.addView(slider("Lama notifikasi tampil", Prefs.NOTIF_SEC, 2, 15, " detik"))
-        root.addView(toggle("Tampilkan pill hitam saat idle", Prefs.SHOW_IDLE, true, applyLive = true))
-        root.addView(slider("Jarak dari atas", Prefs.TOP, 0, 80, " dp"))
-        root.addView(slider("Lebar pill", Prefs.PILL_W, 60, 220, " dp"))
-        root.addView(slider("Tinggi pill", Prefs.PILL_H, 20, 44, " dp"))
-
-        // ------------------------------------------------------------ tes
-        root.addView(header("TES"))
-        root.addView(toggle("Tampilkan FPS setelah tiap animasi", Prefs.SHOW_FPS, false))
-        root.addView(button("Tes notifikasi chat (dengan tombol)") { test("notif") })
-        root.addView(button("Tes musik (hilang sendiri setelah 15 detik)") { test("media") })
-        root.addView(button("Tes panggilan masuk") { test("call") })
-        root.addView(button("Tes timer 1 menit") { test("timer") })
-        root.addView(button("Tes unduhan") { test("dl") })
-        root.addView(button("Tes charging") { test("charge") })
-
-        // ------------------------------------------------------------ cadangan
-        root.addView(header("MODE CADANGAN (kalau Aksesibilitas tidak bisa dipakai)"))
-        root.addView(button("Izinkan tampil di atas aplikasi lain") {
-            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
-        })
-        root.addView(button("Aktifkan mode cadangan") {
-            if (Island.a11yActive) {
-                toast("Mode Aksesibilitas sudah aktif, tidak perlu mode cadangan")
-                return@button
-            }
-            if (!Settings.canDrawOverlays(this)) {
-                toast("Aktifkan izin tampil di atas aplikasi lain dulu")
-                return@button
-            }
-            Prefs.setBool(this, Prefs.ENABLED, true)
-            startForegroundService(Intent(this, IslandService::class.java))
-            handler.postDelayed({ refreshStatus() }, 700)
-        })
-        root.addView(button("Matikan island") {
-            Prefs.setBool(this, Prefs.ENABLED, false)
-            stopService(Intent(this, IslandService::class.java))
-            if (Island.a11yActive) {
-                toast("Mode Aksesibilitas: matikan Dhev Island dari menu Aksesibilitas")
-                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-            }
-            handler.postDelayed({ refreshStatus() }, 400)
-        })
-
-        root.addView(label(
-            "Tips HyperOS:\n" +
-                "• Layar → Kecepatan refresh → 120 Hz / Kustom, supaya animasi tidak turun fps.\n" +
-                "• Info aplikasi → Mulai otomatis: ON, Hemat baterai: Tanpa batasan."
-        ))
-
-        val scroll = ScrollView(this).apply { setBackgroundColor(bgColor) }
-        val w = minOf(dp(560), resources.displayMetrics.widthPixels)
+        val w = minOf(dp(760f), resources.displayMetrics.widthPixels)
         scroll.addView(root, FrameLayout.LayoutParams(w, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL))
         setContentView(scroll)
+        showTab(0)
     }
 
     override fun onResume() {
         super.onResume()
-        refreshStatus()
+        refreshHeader()
+        if (tab == 0 || tab == 3) showTab(tab) // status / diagnostik bisa berubah
     }
 
-    private fun refreshStatus() {
-        val overlayOk = Settings.canDrawOverlays(this)
-        val listeners = Settings.Secure.getString(contentResolver, "enabled_notification_listeners") ?: ""
-        val listenerOk = listeners.contains(packageName)
+    private fun refreshHeader() {
+        headerChip.removeAllViews()
+        val on = Island.overlay != null
+        headerChip.addView(Ui.statusChip(this, on, if (on) "Aktif" else "Belum aktif"))
+    }
 
+    private fun showTab(i: Int) {
+        tab = i
+        page.removeAllViews()
+        preview = null
+        diagList = null
+        when (i) {
+            0 -> buildHome()
+            1 -> buildFeatures()
+            2 -> buildLook()
+            else -> buildMore()
+        }
+    }
+
+    // =====================================================================================
+    //  Beranda
+    // =====================================================================================
+
+    private fun buildHome() {
+        // --- pratinjau
+        page.addView(Ui.section(this, "Pratinjau langsung"))
+        val card = Ui.card(this)
+        val stage = FrameLayout(this).apply {
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(Color.rgb(34, 30, 44), Color.rgb(16, 15, 20), Color.rgb(10, 10, 12)),
+            ).apply { cornerRadius = dp(18f).toFloat() }
+        }
+        val iv = IslandView(this, PreviewCallbacks)
+        stage.addView(iv, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT).apply {
+            topMargin = dp(14f)
+        })
+        iv.addOnLayoutChangeListener { v, l, _, r, _, ol, _, orr, _ ->
+            if (r - l != orr - ol && r - l > 0) {
+                val cw = (r - l).toFloat()
+                val land = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+                (v as IslandView).setScreen(cw, if (land) cw * 0.6f else cw * 1.6f)
+            }
+        }
+        preview = iv
+        card.addView(stage, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(250f)).apply {
+            setMargins(dp(8f), dp(6f), dp(8f), 0)
+        })
+        card.addView(Ui.text(this, "Ketuk salah satu untuk melihat animasinya di sini, tanpa mengganggu layar.", 13f, Ui.TEXT2).apply {
+            setPadding(dp(16f), dp(12f), dp(16f), dp(8f))
+        })
+        val chips = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        for ((label, what) in listOf(
+            "Panel" to "panel", "Notifikasi" to "notif", "Musik" to "media",
+            "Panggilan" to "call", "Rekaman" to "rec", "Unduhan" to "dl",
+        )) {
+            chips.addView(Ui.pill(this, label, what == "panel") { previewDemo(what) }, Ui.lp(ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                marginEnd = dp(8f)
+            })
+        }
+        val hs = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(chips)
+            setPadding(dp(16f), 0, dp(8f), dp(14f))
+            clipToPadding = false
+        }
+        card.addView(hs)
+        page.addView(card)
+
+        // --- persiapan
+        val a11y = Island.a11yActive
+        val listener = (Settings.Secure.getString(contentResolver, "enabled_notification_listeners") ?: "").contains(packageName)
+        val notifPerm = Build.VERSION.SDK_INT < 33 ||
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        val battery = getSystemService(PowerManager::class.java)?.isIgnoringBatteryOptimizations(packageName) == true
+        val done = listOf(a11y, listener, notifPerm, battery).count { it }
+
+        page.addView(Ui.section(this, "Persiapan  ·  $done dari 4 selesai"))
+        val setup = Ui.card(this)
+        setup.addView(setupRow("♿", Ui.BLUE, "Mode Aksesibilitas", "Wajib. Island tampil di atas status bar, bisa ditap, animasinya paling mulus, dan jarang dimatikan HyperOS. Aplikasi ini tidak membaca isi layar.", a11y) {
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        })
+        if (!a11y) {
+            setup.addView(Ui.text(this, "Tombolnya abu-abu? Ketuk di sini → ⋮ → Izinkan setelan terbatas, lalu coba lagi.", 12.5f, Ui.ORANGE).apply {
+                setPadding(dp(66f), 0, dp(16f), dp(8f))
+                setOnClickListener {
+                    startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+                }
+            })
+        }
+        setup.addView(Ui.divider(this))
+        setup.addView(setupRow("🔔", Ui.RED, "Akses notifikasi", "Wajib. Supaya island bisa membaca notifikasi, panggilan, timer, unduhan, dan musik dari semua aplikasi.", listener) {
+            startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+        })
+        setup.addView(Ui.divider(this))
+        setup.addView(setupRow("💬", Ui.ORANGE, "Notifikasi aplikasi ini", "Dipakai untuk notifikasi kecil saat mode cadangan berjalan (Android 13+).", notifPerm) {
+            if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
+        })
+        setup.addView(Ui.divider(this))
+        setup.addView(setupRow("🔋", Ui.GREEN, "Bebas dari penghemat baterai", "Disarankan. Mencegah HyperOS mematikan island saat layar mati lama.", battery) {
+            startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+        })
+        page.addView(setup)
+
+        // --- layar
         @Suppress("DEPRECATION")
         val d = windowManager.defaultDisplay
         val maxHz = d.supportedModes.maxOf { it.refreshRate }
-        val hz = String.format(Locale.US, "%.0f Hz (maks %.0f Hz)", d.refreshRate, maxHz)
+        val hzOk = d.refreshRate >= maxHz - 1f
+        val now = String.format(Locale.US, "%.0f", d.refreshRate)
+        val max = String.format(Locale.US, "%.0f", maxHz)
+        page.addView(Ui.section(this, "Layar"))
+        val disp = Ui.card(this)
+        disp.addView(
+            Ui.row(
+                this, "⚡", Ui.PURPLE, "Refresh rate $now Hz",
+                if (hzOk) "Sudah maksimal. Animasi island berjalan semulus mungkin."
+                else "Maksimal $max Hz. Island meminta refresh tertinggi saat beranimasi, tapi untuk hasil terbaik atur Pengaturan → Layar → Kecepatan refresh → $max Hz.",
+                null,
+            )
+        )
+        page.addView(disp)
 
-        status.text = "${tick(Island.a11yActive)}  Mode Aksesibilitas (terbaik)\n" +
-            "${tick(listenerOk)}  Akses notifikasi (semua aplikasi & musik)\n" +
-            "${tick(overlayOk)}  Izin overlay (mode cadangan)\n" +
-            "${tick(Island.overlay != null)}  Island sedang tampil\n" +
-            "Refresh rate layar sekarang: $hz"
+        // --- cara pakai
+        page.addView(Ui.section(this, "Cara pakai"))
+        val how = Ui.card(this)
+        val steps = listOf(
+            Triple("👆", "Ketuk island yang sedang diam", "Membuka panel: jam, baterai, alarm, tombol cepat, dan lagu terakhir. Geser panel ke kiri untuk favorit & timer."),
+            Triple("👇", "Tarik island ke bawah", "Membuka isi yang sedang berjalan, misalnya musik, timer, atau panggilan."),
+            Triple("☝️", "Geser island ke atas", "Menutup island kapan saja."),
+            Triple("✊", "Tekan lama island", "Aksi cepat pilihanmu (bawaan: screenshot). Bisa diganti di tab Fitur → Panel cepat."),
+        )
+        steps.forEachIndexed { i, (e, t, s) ->
+            if (i > 0) how.addView(Ui.divider(this))
+            how.addView(Ui.row(this, e, Ui.GRAY, t, s, null))
+        }
+        page.addView(how)
     }
 
-    private fun test(what: String) {
-        val o = Island.overlay
-        if (o == null) {
-            toast("Aktifkan island dulu")
-            return
+    private fun setupRow(emoji: String, color: Int, title: String, desc: String, ok: Boolean, action: () -> Unit): View {
+        val trailing = if (ok) {
+            Ui.text(this, "✓", 18f, Ui.GREEN, true)
+        } else {
+            Ui.text(this, "Atur", 13f, Color.BLACK, true).apply {
+                background = Ui.rounded(this@MainActivity, Color.WHITE, 14f)
+                setPadding(dp(14f), dp(6f), dp(14f), dp(6f))
+            }
         }
-        val icon = getDrawable(R.drawable.ic_launcher)
-        when (what) {
-            "notif" -> o.onNotification(
-                IslandContent(
-                    kind = Kind.NOTIFICATION, icon = icon,
-                    title = "Nizan", text = "Bro, jadi nonton Persib malam ini? Aku udah booking tempat di depan layar besar.",
-                    key = "test-" + System.nanoTime(),
-                    actions = listOf(
-                        IslandAction("Balas") { toast("Tes: tombol Balas ditekan") },
-                        IslandAction("Tandai dibaca") { toast("Tes: Tandai dibaca") },
-                    ),
-                )
-            )
-            "media" -> {
-                o.onMedia(
-                    IslandContent(
-                        kind = Kind.MEDIA, icon = icon, title = "Lagu Contoh", text = "Artis Keren",
-                        key = "test-media", id = IslandOverlay.MEDIA_ID, playing = true,
-                        mediaPos = 42_000L, mediaDur = 215_000L, mediaPosAt = SystemClock.elapsedRealtime(),
-                    )
-                )
-                handler.removeCallbacks(clearTestMedia)
-                handler.postDelayed(clearTestMedia, 15_000L)
-            }
-            "call" -> o.onIncomingCall(
-                IslandContent(
-                    kind = Kind.CALL, icon = icon, title = "Leya", text = "Panggilan masuk · WhatsApp",
-                    key = "test-call", accent = C_GREEN,
-                    actions = listOf(
-                        IslandAction("Tolak") { toast("Tes: Tolak") },
-                        IslandAction("Jawab") { toast("Tes: Jawab") },
-                    ),
-                )
-            )
-            "timer" -> {
-                o.onLive(
-                    IslandContent(
-                        kind = Kind.TIMER, icon = icon, title = "Timer", text = "Tes timer 1 menit",
-                        key = "test-timer", accent = C_ORANGE,
-                        chronoBase = System.currentTimeMillis() + 60_000L, countDown = true,
-                    )
-                )
-                handler.removeCallbacks(clearTestTimer)
-                handler.postDelayed(clearTestTimer, 60_000L)
-            }
-            "dl" -> {
-                handler.removeCallbacks(dlStep)
-                dlProgress = 0
-                handler.post(dlStep)
-            }
-            "charge" -> o.onCharging(
-                IslandContent(
-                    kind = Kind.CHARGING, icon = null, title = "Mengisi daya", text = "62%",
-                    key = "charging", progress = 0.62f,
-                )
-            )
-        }
+        return Ui.row(this, emoji, color, title, desc, trailing, if (ok) null else action)
     }
 
-    private fun blurStatus(): String {
-        val ok = Build.VERSION.SDK_INT >= 31 && try {
+    // =====================================================================================
+    //  Fitur
+    // =====================================================================================
+
+    private class Feature(
+        val emoji: String,
+        val color: Int,
+        val title: String,
+        val short: String,
+        val detail: String,
+        val pref: String?,
+        val test: String?,
+        val extras: ((LinearLayout) -> Unit)? = null,
+    )
+
+    private fun buildFeatures() {
+        val features = listOf(
+            Feature(
+                "🔔", Ui.RED, "Notifikasi", "Semua aplikasi, dengan foto pengirim, tombol aksi, dan balas langsung.",
+                "Setiap notifikasi baru membuka island selama beberapa detik. Untuk chat seperti WhatsApp, Telegram, " +
+                    "dan Instagram, island menampilkan foto pengirim dengan ikon aplikasinya di pojok, pesan terakhir, " +
+                    "serta tombol dari aplikasinya (misalnya Balas atau Tandai dibaca). Tombol Balas membuka kotak ketik " +
+                    "kecil sehingga kamu bisa membalas tanpa membuka aplikasinya.\n\nKetuk island untuk membuka aplikasinya, " +
+                    "geser ke atas untuk menutup.",
+                null, "notif",
+            ) { box ->
+                box.addView(toggleRow("Tampilkan juga notifikasi senyap", "Notifikasi tanpa suara biasanya dilewati supaya island tidak ramai.", Prefs.SHOW_SILENT, false))
+                box.addView(Ui.divider(this, 16f))
+                box.addView(toggleRow("Sembunyikan isi pesan", "Privasi: island hanya menulis \"Pesan baru dari …\" tanpa isinya.", Prefs.HIDE_CONTENT, false))
+                box.addView(Ui.divider(this, 16f))
+                box.addView(
+                    Ui.slider(
+                        this, "Lama tampil", "Berapa detik island terbuka untuk setiap notifikasi.", 2, 15,
+                        Prefs.int(this, Prefs.NOTIF_SEC), " detik", { Prefs.setInt(this, Prefs.NOTIF_SEC, it) },
+                    )
+                )
+                box.addView(Ui.divider(this, 16f))
+                box.addView(linkRow("Pilih aplikasi yang tampil", "Matikan aplikasi yang tidak ingin muncul di island.") {
+                    startActivity(Intent(this, AppsActivity::class.java))
+                })
+            },
+            Feature(
+                "🎵", Ui.PINK, "Musik & video", "Spotify, YouTube, YT Music, dan pemutar lain.",
+                "Saat musik atau video diputar, island berubah jadi compact dengan sampul di kiri dan equalizer bergerak di kanan. " +
+                    "Setiap lagu baru, island terbuka sebentar. Tarik atau ketuk island untuk membuka kontrol lengkap: " +
+                    "sebelumnya, putar/jeda, berikutnya, dan progress bar yang bisa diketuk untuk lompat ke bagian lagu. " +
+                    "Saat dijeda lebih dari 20 detik, island kembali diam.",
+                Prefs.F_MEDIA, "media",
+            ),
+            Feature(
+                "📞", Ui.GREEN, "Panggilan", "Panggilan masuk dengan Jawab/Tolak, dan durasi saat berlangsung.",
+                "Panggilan masuk dari telepon biasa, WhatsApp, Telegram, dan aplikasi lain membuka island lengkap dengan foto " +
+                    "penelepon serta tombol dari aplikasinya (Jawab / Tolak). Saat panggilan berlangsung, island menampilkan " +
+                    "durasinya terus-menerus. Panggilan tak terjawab tampil sebagai notifikasi biasa.",
+                Prefs.F_CALL, "call",
+            ),
+            Feature(
+                "🎙", Ui.RED, "Rekaman", "Tanda merah dan durasi saat mikrofon dipakai merekam.",
+                "Saat aplikasi apa pun merekam suara atau video (perekam suara, kamera, voice note, perekam layar), island " +
+                    "menampilkan ikon mikrofon merah dan lama rekaman. Asisten suara dan panggilan tidak dihitung. Kalau aplikasi " +
+                    "perekam mengubah mode dering secara otomatis, pop-up mode dering tidak ikut muncul.",
+                Prefs.F_RECORD, "rec",
+            ),
+            Feature(
+                "⏱", Ui.ORANGE, "Timer & stopwatch", "Hitung mundur dan stopwatch tampil live di island.",
+                "Timer, stopwatch, dan aplikasi lain yang menampilkan penghitung waktu di notifikasinya tampil terus di island " +
+                    "dengan waktu yang berjalan. Ada juga timer cepat 1, 5, dan 10 menit di halaman 2 panel; saat selesai, " +
+                    "island berbunyi, bergetar, dan menampilkan \"Timer selesai\".",
+                Prefs.F_TIMER, "timer",
+            ),
+            Feature(
+                "⬇️", Ui.BLUE, "Unduhan & progres", "Unduhan, upload, dan instalasi dengan cincin progres.",
+                "Notifikasi yang punya progress bar (unduhan Chrome, upload Drive, update Play Store, kirim file) tampil sebagai " +
+                    "cincin progres di island. Saat selesai, island kembali diam dengan sendirinya.",
+                Prefs.F_PROGRESS, "dl",
+            ),
+            Feature(
+                "🔕", Ui.PURPLE, "Mode dering", "Pemberitahuan saat berganti dering, getar, atau senyap.",
+                "Saat kamu menekan tombol volume sampai ke getar atau senyap, island menampilkan mode yang sedang aktif.",
+                Prefs.F_RINGER, null,
+            ),
+            Feature(
+                "🎧", Ui.TEAL, "Headset & Bluetooth", "Earbuds, headset, dan speaker tersambung atau terputus.",
+                "Saat perangkat audio tersambung atau terputus, island menampilkan namanya, misalnya \"Galaxy Buds2 · Terhubung\". " +
+                    "Berlaku untuk Bluetooth, kabel, dan USB.",
+                Prefs.F_DEVICE, null,
+            ),
+            Feature(
+                "🔋", Ui.GREEN, "Baterai", "Animasi saat dicas dan peringatan baterai lemah.",
+                "Saat charger dicolok, island menampilkan petir hijau dan persen baterai. Saat baterai turun ke 20% dan 10%, " +
+                    "island memberi peringatan merah.",
+                Prefs.F_BATTERY, "charge",
+            ),
+            Feature(
+                "✨", Ui.GRAY, "Panel cepat", "Ketuk island yang diam: jam, tombol cepat, musik, favorit, timer.",
+                "Ketuk island saat sedang tidak dipakai untuk membuka panel. Halaman 1 berisi jam, tanggal, baterai, alarm berikutnya, " +
+                    "lima tombol cepat (senter, screenshot, kunci layar, dering/getar, kalender), dan lagu terakhir. Geser panel " +
+                    "ke kiri untuk halaman 2: aplikasi favorit, Recent apps, Pengaturan, dan timer cepat. Panel menutup sendiri " +
+                    "setelah 8 detik tanpa sentuhan.",
+                null, "panel",
+            ) { box ->
+                box.addView(linkRow("Aplikasi favorit", "Pilih sampai ${Prefs.MAX_FAVS} aplikasi untuk halaman 2 panel.") {
+                    startActivity(Intent(this, AppsActivity::class.java).putExtra(AppsActivity.EXTRA_FAV, true))
+                })
+                box.addView(Ui.divider(this, 16f))
+                box.addView(Ui.text(this, "Tekan lama island", 15.5f, Ui.TEXT, true).apply { setPadding(dp(16f), dp(12f), dp(16f), dp(8f)) })
+                box.addView(Ui.segmented(this, longNames, Prefs.int(this, Prefs.LONG_ACTION).coerceIn(0, 4)) {
+                    Prefs.setInt(this, Prefs.LONG_ACTION, it)
+                }, Ui.lp().apply { setMargins(dp(16f), 0, dp(16f), dp(10f)) })
+                box.addView(Ui.divider(this, 16f))
+                box.addView(toggleRow("Getar halus", "Getaran kecil setiap kali island disentuh.", Prefs.HAPTIC, true))
+            },
+        )
+
+        page.addView(Ui.section(this, "Fitur island"))
+        page.addView(Ui.text(this, "Ketuk fitur untuk melihat cara kerjanya dan pengaturan tambahannya.", 13f, Ui.TEXT2).apply {
+            setPadding(dp(6f), 0, 0, dp(10f))
+        })
+        val card = Ui.card(this)
+        card.layoutTransition = LayoutTransition().apply { enableTransitionType(LayoutTransition.CHANGING) }
+        features.forEachIndexed { i, f ->
+            if (i > 0) card.addView(Ui.divider(this))
+            card.addView(featureView(f))
+        }
+        page.addView(card)
+    }
+
+    private fun featureView(f: Feature): View {
+        val box = Ui.vbox(this)
+        val detail = Ui.vbox(this).apply {
+            visibility = View.GONE
+            setPadding(0, 0, 0, dp(12f))
+        }
+        val arrow = Ui.text(this, "›", 24f, Ui.TEXT3)
+        val trailing = Ui.hbox(this)
+        val pref = f.pref
+        if (pref != null) {
+            val sw = IosSwitch(this)
+            sw.setChecked(Prefs.feature(this, pref), false)
+            sw.onChange = { Prefs.setBool(this, pref, it) }
+            trailing.addView(sw)
+        }
+        trailing.addView(arrow, Ui.lp(ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(12f) })
+        val head = Ui.row(this, f.emoji, f.color, f.title, f.short, trailing) {
+            val open = detail.visibility != View.VISIBLE
+            detail.visibility = if (open) View.VISIBLE else View.GONE
+            arrow.animate().rotation(if (open) 90f else 0f).setDuration(200).start()
+        }
+        box.addView(head)
+
+        detail.addView(Ui.text(this, f.detail, 14f, Ui.TEXT2).apply {
+            setPadding(dp(66f), 0, dp(18f), dp(8f))
+        })
+        val extras = Ui.vbox(this)
+        f.extras?.invoke(extras)
+        if (extras.childCount > 0) {
+            extras.background = Ui.rounded(this, Ui.CARD2, 16f)
+            extras.setPadding(0, dp(4f), 0, dp(4f))
+            detail.addView(extras, Ui.lp().apply { setMargins(dp(14f), dp(6f), dp(14f), dp(6f)) })
+        }
+        val test = f.test
+        if (test != null) {
+            val row = Ui.hbox(this).apply { setPadding(dp(66f), dp(6f), dp(16f), 0) }
+            row.addView(Ui.pill(this, "Coba di layar", true) { testOnScreen(test) })
+            row.addView(Ui.pill(this, "Pratinjau", false) { showTabAndPreview(test) }, Ui.lp(ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                marginStart = dp(8f)
+            })
+            detail.addView(row)
+        }
+        box.addView(detail)
+        return box
+    }
+
+    private fun showTabAndPreview(what: String) {
+        showTab(0)
+        h.postDelayed({ previewDemo(what) }, 350L)
+    }
+
+    private fun toggleRow(title: String, desc: String, key: String, def: Boolean, live: Boolean = false): View {
+        val sw = IosSwitch(this)
+        sw.setChecked(Prefs.bool(this, key, def), false)
+        sw.onChange = {
+            Prefs.setBool(this, key, it)
+            if (live) Island.overlay?.applyPrefs()
+            preview?.applyPrefs()
+        }
+        return Ui.row(this, null, 0, title, desc, sw)
+    }
+
+    private fun linkRow(title: String, desc: String, action: () -> Unit): View =
+        Ui.row(this, null, 0, title, desc, Ui.chevron(this), action)
+
+    // =====================================================================================
+    //  Tampilan
+    // =====================================================================================
+
+    private fun buildLook() {
+        page.addView(Ui.section(this, "Lebar saat terbuka"))
+        val size = Ui.card(this)
+        size.addView(Ui.text(this, "Dalam persen lebar layar. Island otomatis memakai angka yang sesuai saat tablet diputar. Lepas slider untuk melihat hasilnya di layar.", 13f, Ui.TEXT2).apply {
+            setPadding(dp(16f), dp(12f), dp(16f), 0)
+        })
+        size.addView(liveSlider("Potret", "Saat tablet berdiri.", Prefs.EXP_PORT, 40, 95, "%", "notif"))
+        size.addView(Ui.divider(this, 16f))
+        size.addView(liveSlider("Lanskap", "Saat tablet miring.", Prefs.EXP_LAND, 25, 80, "%", "notif"))
+        page.addView(size)
+
+        page.addView(Ui.section(this, "Pill"))
+        val pill = Ui.card(this)
+        pill.addView(toggleRow("Tampilkan pill saat diam", "Pill hitam kecil di sekitar kamera. Kalau dimatikan, island baru muncul saat ada sesuatu dan panel tidak bisa dibuka.", Prefs.SHOW_IDLE, true, live = true))
+        pill.addView(Ui.divider(this, 16f))
+        pill.addView(liveSlider("Jarak dari atas", "Geser sampai pill pas menutupi kamera depan.", Prefs.TOP, 0, 80, " dp", null))
+        pill.addView(Ui.divider(this, 16f))
+        pill.addView(liveSlider("Lebar pill", null, Prefs.PILL_W, 60, 220, " dp", null))
+        pill.addView(Ui.divider(this, 16f))
+        pill.addView(liveSlider("Tinggi pill", null, Prefs.PILL_H, 20, 44, " dp", null))
+        page.addView(pill)
+
+        page.addView(Ui.section(this, "Efek"))
+        val fx = Ui.card(this)
+        val blurOk = Build.VERSION.SDK_INT >= 31 && try {
             windowManager.isCrossWindowBlurEnabled
         } catch (_: Exception) {
             false
         }
-        return if (ok) "✓ Tablet ini mendukung blur sekarang." else "✗ Blur sedang tidak tersedia (hemat baterai aktif atau perangkat tidak mendukung). Bayangan tetap jalan."
+        fx.addView(liveSlider("Blur latar", "Layar di belakang menjadi buram halus saat island terbuka. 0 = mati.", Prefs.BLUR, 0, 100, "%", "notif"))
+        fx.addView(
+            Ui.text(
+                this,
+                if (blurOk) "✓ Tablet ini mendukung blur sekarang."
+                else "Blur sedang tidak tersedia (hemat baterai aktif atau tidak didukung). Bayangan tetap berjalan.",
+                12.5f, if (blurOk) Ui.GREEN else Ui.ORANGE,
+            ).apply { setPadding(dp(16f), 0, dp(16f), dp(10f)) }
+        )
+        fx.addView(Ui.divider(this, 16f))
+        fx.addView(liveSlider("Bayangan", "Halo gelap lembut di sekeliling island supaya tetap jelas di wallpaper terang.", Prefs.SHADOW, 0, 100, "%", "notif"))
+        page.addView(fx)
     }
 
-    private fun tick(ok: Boolean) = if (ok) "✓" else "✗"
+    private fun liveSlider(title: String, desc: String?, key: String, min: Int, max: Int, unit: String, demo: String?): View =
+        Ui.slider(this, title, desc, min, max, Prefs.int(this, key).coerceIn(min, max), unit, {
+            Prefs.setInt(this, key, it)
+            Island.overlay?.applyPrefs()
+        }, { if (demo != null) testOnScreen(demo) })
 
-    private fun toast(t: String) = Toast.makeText(this, t, Toast.LENGTH_LONG).show()
+    // =====================================================================================
+    //  Lainnya
+    // =====================================================================================
 
-    // ---------------------------------------------------------------- helper UI
-
-    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
-
-    private fun header(t: String) = TextView(this).apply {
-        text = t
-        setTextColor(Color.WHITE)
-        textSize = 14f
-        typeface = Typeface.DEFAULT_BOLD
-        setPadding(0, dp(22), 0, dp(4))
-    }
-
-    private fun label(t: String) = TextView(this).apply {
-        text = t
-        setTextColor(Color.argb(255, 170, 170, 182))
-        textSize = 13f
-        setPadding(0, dp(6), 0, dp(6))
-    }
-
-    private fun button(t: String, onClick: () -> Unit) = Button(this).apply {
-        text = t
-        isAllCaps = false
-        setOnClickListener { onClick() }
-    }
-
-    private fun toggle(t: String, key: String, def: Boolean, applyLive: Boolean = false) = Switch(this).apply {
-        text = t
-        textSize = 15f
-        setTextColor(Color.WHITE)
-        setPadding(0, dp(8), 0, dp(8))
-        isChecked = Prefs.bool(this@MainActivity, key, def)
-        setOnCheckedChangeListener { _, checked ->
-            Prefs.setBool(this@MainActivity, key, checked)
-            if (applyLive) Island.overlay?.applyPrefs()
+    private fun buildMore() {
+        page.addView(Ui.section(this, "Tes di layar"))
+        val test = Ui.card(this)
+        test.addView(Ui.text(this, "Menjalankan island sungguhan di atas layar, persis seperti saat dipakai.", 13f, Ui.TEXT2).apply {
+            setPadding(dp(16f), dp(12f), dp(16f), dp(8f))
+        })
+        val items = listOf(
+            "Panel" to "panel", "Notifikasi" to "notif", "Musik" to "media", "Panggilan" to "call",
+            "Rekaman" to "rec", "Timer" to "timer", "Unduhan" to "dl", "Charging" to "charge",
+        )
+        for (rowItems in items.chunked(4)) {
+            val r = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setPadding(dp(12f), dp(4f), dp(12f), dp(4f))
+            }
+            for ((label, what) in rowItems) {
+                r.addView(Ui.pill(this, label, false) { testOnScreen(what) }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    setMargins(dp(4f), 0, dp(4f), 0)
+                })
+            }
+            test.addView(r)
         }
+        test.addView(View(this), Ui.lp(h = dp(10f)))
+        page.addView(test)
+
+        page.addView(Ui.section(this, "Performa"))
+        val perf = Ui.card(this)
+        perf.addView(toggleRow("Tampilkan FPS", "Setelah setiap animasi, muncul pesan kecil berisi fps rata-rata dan frame terlama. Untuk mengecek kemulusan.", Prefs.SHOW_FPS, false))
+        page.addView(perf)
+
+        page.addView(Ui.section(this, "Mode cadangan"))
+        val fb = Ui.card(this)
+        fb.addView(Ui.text(this, "Kalau mode Aksesibilitas tidak bisa dipakai, island bisa berjalan lewat izin \"tampil di atas aplikasi lain\". Kekurangannya: island berada di bawah status bar, tombol screenshot/kunci/Recent tidak tersedia, dan lebih mudah dimatikan sistem.", 13f, Ui.TEXT2).apply {
+            setPadding(dp(16f), dp(12f), dp(16f), dp(10f))
+        })
+        val fbRow = Ui.hbox(this).apply { setPadding(dp(16f), 0, dp(16f), dp(14f)) }
+        fbRow.addView(Ui.pill(this, "Izin overlay", false) {
+            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+        })
+        fbRow.addView(Ui.pill(this, "Aktifkan", true) { startFallback() }, Ui.lp(ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(8f) })
+        fbRow.addView(Ui.pill(this, "Matikan island", false) { stopIsland() }, Ui.lp(ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(8f) })
+        fb.addView(fbRow)
+        page.addView(fb)
+
+        page.addView(Ui.section(this, "Diagnostik"))
+        val diag = Ui.card(this)
+        diag.addView(Ui.text(this, "Catatan apa yang dideteksi island dan keputusannya. Kalau ada aplikasi yang tidak muncul seperti seharusnya, screenshot bagian ini.", 13f, Ui.TEXT2).apply {
+            setPadding(dp(16f), dp(12f), dp(16f), dp(8f))
+        })
+        val list = Ui.vbox(this).apply { setPadding(dp(16f), 0, dp(16f), dp(6f)) }
+        diagList = list
+        fillDiag()
+        diag.addView(list)
+        val dRow = Ui.hbox(this).apply { setPadding(dp(16f), dp(4f), dp(16f), dp(14f)) }
+        dRow.addView(Ui.pill(this, "Segarkan", false) { fillDiag() })
+        dRow.addView(Ui.pill(this, "Hapus", false) {
+            Island.events.clear()
+            fillDiag()
+        }, Ui.lp(ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(8f) })
+        diag.addView(dRow)
+        page.addView(diag)
+
+        page.addView(Ui.section(this, "Tentang"))
+        val about = Ui.card(this)
+        val ver = try {
+            packageManager.getPackageInfo(packageName, 0).versionName ?: "?"
+        } catch (_: Exception) {
+            "?"
+        }
+        about.addView(Ui.row(this, "🏝", Color.rgb(40, 40, 46), "Dhev Island", "Versi $ver", null))
+        page.addView(about)
     }
 
-    /** [onRelease]: dipanggil saat slider dilepas (mis. untuk langsung pamer lebar baru). */
-    private fun slider(title: String, key: String, min: Int, max: Int, unit: String, onRelease: (() -> Unit)? = null): View {
-        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val cur = Prefs.int(this, key).coerceIn(min, max)
-        val tv = TextView(this).apply {
-            setTextColor(Color.WHITE)
-            textSize = 14f
-            setPadding(0, dp(10), 0, 0)
-            text = "$title: $cur$unit"
+    private fun fillDiag() {
+        val list = diagList ?: return
+        list.removeAllViews()
+        if (Island.events.isEmpty()) {
+            list.addView(Ui.text(this, "Belum ada catatan. Coba kirim notifikasi atau putar musik.", 13f, Ui.TEXT3).apply {
+                setPadding(0, dp(4f), 0, dp(4f))
+            })
+            return
         }
-        val sb = SeekBar(this).apply {
-            this.max = max - min
-            progress = cur - min
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(s: SeekBar, p: Int, fromUser: Boolean) {
-                    val v = p + min
-                    tv.text = "$title: $v$unit"
-                    if (fromUser) {
-                        Prefs.setInt(this@MainActivity, key, v)
-                        Island.overlay?.applyPrefs()
-                    }
-                }
-
-                override fun onStartTrackingTouch(s: SeekBar) {}
-                override fun onStopTrackingTouch(s: SeekBar) {
-                    onRelease?.invoke()
-                }
+        for (e in Island.events.take(20)) {
+            list.addView(Ui.text(this, e, 12.5f, Ui.TEXT2).apply {
+                typeface = Typeface.MONOSPACE
+                setPadding(0, dp(3f), 0, dp(3f))
             })
         }
-        box.addView(tv)
-        box.addView(sb)
-        return box
     }
+
+    private fun startFallback() {
+        if (Island.a11yActive) {
+            toast("Mode Aksesibilitas sudah aktif, tidak perlu mode cadangan")
+            return
+        }
+        if (!Settings.canDrawOverlays(this)) {
+            toast("Izinkan tampil di atas aplikasi lain dulu")
+            return
+        }
+        Prefs.setBool(this, Prefs.ENABLED, true)
+        startForegroundService(Intent(this, IslandService::class.java))
+        h.postDelayed({ refreshHeader() }, 700)
+    }
+
+    private fun stopIsland() {
+        Prefs.setBool(this, Prefs.ENABLED, false)
+        stopService(Intent(this, IslandService::class.java))
+        if (Island.a11yActive) {
+            toast("Mode Aksesibilitas: matikan Dhev Island dari menu Aksesibilitas")
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        }
+        h.postDelayed({ refreshHeader() }, 400)
+    }
+
+    // =====================================================================================
+    //  Pratinjau di dalam aplikasi
+    // =====================================================================================
+
+    private object PreviewCallbacks : IslandView.Callbacks {
+        override fun onIslandTap() {}
+        override fun onIslandSwipeUp() {}
+        override fun onIslandInteract() {}
+        override fun onIslandActionRun() {}
+        override fun onIslandAnimStart() {}
+        override fun onIslandSettled() {}
+        override fun onIslandStats(fps: Float, worstMs: Float) {}
+        override fun onIslandLongPress() {}
+        override fun onIslandHaptic(strong: Boolean) {}
+        override fun onPanel(code: Int) {}
+        override fun onPanelSeek(fraction: Float) {}
+    }
+
+    private fun sample(what: String): IslandContent? {
+        val icon = getDrawable(R.drawable.ic_launcher)
+        return when (what) {
+            "notif" -> IslandContent(
+                kind = Kind.NOTIFICATION, icon = icon, title = "Nizan",
+                text = "Bro, jadi nonton Persib malam ini? Aku udah booking tempat di depan layar besar.",
+                key = "p" + System.nanoTime(),
+                actions = listOf(IslandAction("Balas") {}, IslandAction("Tandai dibaca") {}),
+            )
+            "media" -> IslandContent(
+                kind = Kind.MEDIA, icon = icon, title = "Night Changes", text = "One Direction", key = "p-media",
+                playing = true, mediaPos = 96_000L, mediaDur = 226_000L, mediaPosAt = SystemClock.elapsedRealtime(),
+            )
+            "call" -> IslandContent(
+                kind = Kind.CALL, icon = icon, title = "Leya", text = "Panggilan suara masuk · WhatsApp", key = "p-call",
+                actions = listOf(IslandAction("Tolak") {}, IslandAction("Jawab") {}),
+            )
+            "rec" -> IslandContent(
+                kind = Kind.TIMER, icon = null, glyph = "🎙", title = "Sedang merekam", text = "Mikrofon sedang dipakai aplikasi",
+                key = "p-rec", accent = C_RED, chronoBase = System.currentTimeMillis() - 12_000L,
+            )
+            "timer" -> IslandContent(
+                kind = Kind.TIMER, icon = null, glyph = "⏱", title = "Timer 5 menit", text = "Timer cepat",
+                key = "p-timer", accent = C_ORANGE, chronoBase = System.currentTimeMillis() + 300_000L, countDown = true,
+            )
+            "dl" -> IslandContent(
+                kind = Kind.PROGRESS, icon = icon, title = "Mengunduh video_liburan.mp4", text = "64%  ·  Chrome",
+                key = "p-dl", accent = C_BLUE, progress = 0.64f,
+            )
+            "charge" -> IslandContent(
+                kind = Kind.CHARGING, icon = null, title = "Mengisi daya", text = "62%", key = "p-charge", progress = 0.62f,
+            )
+            else -> null
+        }
+    }
+
+    private fun previewDemo(what: String) {
+        val v = preview ?: return
+        val my = ++previewToken
+        fun later(ms: Long, block: () -> Unit) {
+            h.postDelayed({ if (my == previewToken && preview === v) block() }, ms)
+        }
+        if (what == "panel") {
+            v.setPanel(
+                PanelState(
+                    battery = 55, charging = false, alarm = "06:30", torch = false, hasTorch = true, vibrate = false,
+                    canGlobal = true, favs = emptyList(),
+                    music = Island.lastMedia ?: LastMedia("", "Night Changes", "One Direction", null),
+                    timerRunning = false,
+                ),
+                resetPage = true,
+            )
+            v.show(Mode.EXPANDED, IslandContent(kind = Kind.PANEL, icon = null, title = "", text = "", key = "p-panel"))
+            later(5000L) { v.show(Mode.IDLE, null) }
+            return
+        }
+        val c = sample(what) ?: return
+        val live = c.kind == Kind.MEDIA || c.kind == Kind.TIMER || c.kind == Kind.PROGRESS
+        if (live) {
+            v.show(Mode.COMPACT, c)
+            later(1500L) { v.show(Mode.EXPANDED, c) }
+            later(5000L) { v.show(Mode.COMPACT, c) }
+            later(7000L) { v.show(Mode.IDLE, null) }
+        } else {
+            v.show(Mode.EXPANDED, c)
+            later(4000L) { v.show(Mode.IDLE, null) }
+        }
+    }
+
+    // =====================================================================================
+    //  Tes di layar (island sungguhan)
+    // =====================================================================================
+
+    private fun testOnScreen(what: String) {
+        val o = Island.overlay
+        if (o == null) {
+            toast("Island belum aktif. Selesaikan langkah Persiapan di Beranda.")
+            return
+        }
+        when (what) {
+            "panel" -> o.openPanel()
+            "notif" -> sample("notif")?.let { o.onNotification(it) }
+            "call" -> sample("call")?.let { o.onIncomingCall(it) }
+            "media" -> {
+                o.onMedia(
+                    IslandContent(
+                        kind = Kind.MEDIA, icon = getDrawable(R.drawable.ic_launcher), title = "Night Changes",
+                        text = "One Direction", key = "test-media", id = IslandOverlay.MEDIA_ID, playing = true,
+                        mediaPos = 42_000L, mediaDur = 215_000L, mediaPosAt = SystemClock.elapsedRealtime(),
+                    )
+                )
+                h.removeCallbacks(clearTestMedia)
+                h.postDelayed(clearTestMedia, 15_000L)
+            }
+            "rec" -> {
+                o.onRecording(System.currentTimeMillis(), true)
+                h.postDelayed({ Island.overlay?.onRecordingStopped() }, 12_000L)
+            }
+            "timer" -> {
+                o.onLive(
+                    IslandContent(
+                        kind = Kind.TIMER, icon = getDrawable(R.drawable.ic_launcher), title = "Timer", text = "Tes timer 1 menit",
+                        key = "test-timer", accent = C_ORANGE,
+                        chronoBase = System.currentTimeMillis() + 60_000L, countDown = true,
+                    )
+                )
+                h.removeCallbacks(clearTestTimer)
+                h.postDelayed(clearTestTimer, 60_000L)
+            }
+            "dl" -> {
+                h.removeCallbacks(dlStep)
+                dlProgress = 0
+                h.post(dlStep)
+            }
+            "charge" -> sample("charge")?.let { o.onCharging(it) }
+        }
+    }
+
+    private fun toast(t: String) = Toast.makeText(this, t, Toast.LENGTH_LONG).show()
 }

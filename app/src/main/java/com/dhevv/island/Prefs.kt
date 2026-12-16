@@ -28,6 +28,7 @@ object Prefs {
     const val F_RINGER = "fRinger"
     const val F_DEVICE = "fDevice"
     const val F_BATTERY = "fBattery"
+    const val F_RECORD = "fRecord"
     const val HAPTIC = "fHaptic"
     const val LONG_ACTION = "longAction" // 0 tidak ada, 1 screenshot, 2 senter, 3 kunci layar, 4 buka panel
 

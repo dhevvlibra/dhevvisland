@@ -35,6 +35,14 @@ class IslandListener : NotificationListenerService() {
 
     private val main = Handler(Looper.getMainLooper())
     private val lastSeen = HashMap<String, String>()
+    private val callStarts = HashMap<String, Long>()
+
+    private companion object {
+        val CALL_WORDS = listOf("panggilan", "memanggil", "berdering", "telepon", "calling", "ringing", "voice call", "video call", "incoming call", "ongoing call")
+        val INCOMING_WORDS = listOf("masuk", "memanggil", "berdering", "incoming", "ringing", "calling")
+        val ONGOING_WORDS = listOf("berlangsung", "sedang dalam", "ongoing", "in call", "tersambung", "connected")
+        val MISSED_WORDS = listOf("tak terjawab", "tidak terjawab", "missed")
+    }
 
     private var msm: MediaSessionManager? = null
     private var controllers: List<MediaController> = emptyList()
@@ -89,6 +97,7 @@ class IslandListener : NotificationListenerService() {
 
     override fun onNotificationRemoved(sbn: StatusBarNotification) {
         lastSeen.remove(sbn.key)
+        callStarts.remove(sbn.key)
         main.post { Island.overlay?.removeLive(sbn.key) }
     }
 
@@ -112,28 +121,59 @@ class IslandListener : NotificationListenerService() {
         val chrono = ex.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER) && n.`when` > 0L
         val open: (() -> Unit)? = n.contentIntent?.let { pi -> { sendPending(pi) } }
 
-        // 1. panggilan
-        if (n.category == Notification.CATEGORY_CALL) {
-            if (!Prefs.feature(this, Prefs.F_CALL)) return
-            val who = title.ifEmpty { appName }
-            if (chrono) {
-                post {
-                    it.onLive(
-                        IslandContent(
-                            kind = Kind.CALL, icon = largeIcon(n) ?: appIcon, badge = largeIcon(n)?.let { appIcon },
-                            title = who, text = text.ifEmpty { "Panggilan berlangsung" }, key = sbn.key,
-                            accent = C_GREEN, chronoBase = n.`when`, actions = actions(n, who),
-                            expandOnStart = false, onOpen = open,
-                        )
-                    )
-                }
-            } else if (!initial) {
+        // 1. panggilan (WhatsApp, Telegram, telepon biasa, dll.)
+        val callType = ex.getInt("android.callType", 0) // CallStyle: 1 masuk, 2 berlangsung, 3 penyaringan
+        val lower = "$title $text".lowercase()
+        val missed = n.category == "missed_call" || MISSED_WORDS.any { lower.contains(it) }
+        // alarm berbunyi: tampilkan dengan tombolnya (Tunda / Matikan)
+        if (n.category == Notification.CATEGORY_ALARM && ongoing) {
+            if (!initial) {
+                note(sbn.key, "$appName · alarm berbunyi")
                 post {
                     it.onIncomingCall(
                         IslandContent(
-                            kind = Kind.CALL, icon = largeIcon(n) ?: appIcon, badge = largeIcon(n)?.let { appIcon },
+                            kind = Kind.NOTIFICATION, icon = appIcon, title = title.ifEmpty { "Alarm" },
+                            text = text, key = sbn.key, actions = actions(n, appName), onOpen = open,
+                        )
+                    )
+                }
+            }
+            return
+        }
+        val callish = n.category == Notification.CATEGORY_CALL || callType != 0 ||
+            (ongoing && n.category != Notification.CATEGORY_ALARM &&
+                (n.fullScreenIntent != null || CALL_WORDS.any { lower.contains(it) }))
+        if (callish && !missed) {
+            if (!Prefs.feature(this, Prefs.F_CALL)) return
+            val who = title.ifEmpty { appName }
+            val avatar = largeIcon(n)
+            val incoming = callType == 1 || callType == 3 || (
+                callType == 0 && (n.fullScreenIntent != null || INCOMING_WORDS.any { lower.contains(it) }) &&
+                    ONGOING_WORDS.none { lower.contains(it) }
+                )
+            if (incoming) {
+                note(sbn.key, "$appName · panggilan masuk → island terbuka")
+                post {
+                    it.onIncomingCall(
+                        IslandContent(
+                            kind = Kind.CALL, icon = avatar ?: appIcon, badge = if (avatar != null) appIcon else null,
                             title = who, text = text.ifEmpty { "Panggilan masuk · $appName" }, key = sbn.key,
                             accent = C_GREEN, actions = actions(n, who), onOpen = open,
+                        )
+                    )
+                }
+            } else {
+                // durasi: pakai chronometer aplikasinya, atau hitung sendiri sejak pertama terlihat
+                val start = if (chrono) n.`when` else callStarts.getOrPut(sbn.key) { System.currentTimeMillis() }
+                note(sbn.key, "$appName · panggilan berlangsung → live di island")
+                post {
+                    it.dismissTemp(sbn.key)
+                    it.onLive(
+                        IslandContent(
+                            kind = Kind.CALL, icon = avatar ?: appIcon, badge = if (avatar != null) appIcon else null,
+                            title = who, text = text.ifEmpty { "Panggilan berlangsung" }, key = sbn.key + "#ongoing",
+                            id = sbn.key, accent = C_GREEN, chronoBase = start, actions = actions(n, who),
+                            expandOnStart = false, onOpen = open,
                         )
                     )
                 }
@@ -144,6 +184,7 @@ class IslandListener : NotificationListenerService() {
         // 2. timer / stopwatch / perekam
         if (ongoing && chrono) {
             if (!Prefs.feature(this, Prefs.F_TIMER)) return
+            note(sbn.key, "$appName · timer/stopwatch → live di island")
             val countDown = ex.getBoolean(Notification.EXTRA_CHRONOMETER_COUNT_DOWN)
             post {
                 it.onLive(
@@ -164,6 +205,7 @@ class IslandListener : NotificationListenerService() {
         val indeterminate = ex.getBoolean(Notification.EXTRA_PROGRESS_INDETERMINATE)
         if (max > 0 && !indeterminate) {
             if (!Prefs.feature(this, Prefs.F_PROGRESS)) return
+            note(sbn.key, "$appName · progres → live di island")
             if (prog >= max) {
                 post { it.removeLive(sbn.key) }
                 return
@@ -184,6 +226,7 @@ class IslandListener : NotificationListenerService() {
 
         // ongoing lain (mis. timer yang di-pause) -> lepas live activity kalau ada
         if (ongoing) {
+            note(sbn.key, "$appName · notifikasi tetap (ongoing) → diabaikan")
             post { it.removeLive(sbn.key) }
             return
         }
@@ -194,7 +237,10 @@ class IslandListener : NotificationListenerService() {
             val r = Ranking()
             if (currentRanking?.getRanking(sbn.key, r) == true &&
                 r.importance < NotificationManager.IMPORTANCE_DEFAULT
-            ) return
+            ) {
+                note(sbn.key, "$appName · notifikasi senyap → dilewati")
+                return
+            }
         }
 
         val msg = lastMessage(ex)
@@ -223,6 +269,7 @@ class IslandListener : NotificationListenerService() {
         lastSeen[sbn.key] = sig
 
         val avatar = largeIcon(n)
+        Island.log("$appName · notifikasi → island terbuka")
         post {
             it.onNotification(
                 IslandContent(
@@ -237,6 +284,16 @@ class IslandListener : NotificationListenerService() {
                 )
             )
         }
+    }
+
+    private val lastNote = HashMap<String, String>()
+
+    /** Catat ke Diagnostik, sekali per keputusan per notifikasi (update progres tidak memenuhi log). */
+    private fun note(key: String, msg: String) {
+        if (lastNote[key] == msg) return
+        if (lastNote.size > 200) lastNote.clear()
+        lastNote[key] = msg
+        Island.log(msg)
     }
 
     private fun post(block: (IslandOverlay) -> Unit) {

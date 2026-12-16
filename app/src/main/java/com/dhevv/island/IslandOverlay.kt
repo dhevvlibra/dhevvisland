@@ -273,6 +273,24 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
         onLive(c)
     }
 
+    fun onRecording(start: Long, expand: Boolean) = onLive(
+        IslandContent(
+            kind = Kind.TIMER, icon = null, glyph = "🎙", title = "Sedang merekam",
+            text = "Mikrofon sedang dipakai aplikasi", key = REC_ID, accent = C_RED,
+            chronoBase = start, expandOnStart = expand,
+        )
+    )
+
+    fun onRecordingStopped() = removeLive(REC_ID)
+
+    /** Tutup isi sementara dengan id ini tanpa animasi kembali (dipakai saat panggilan diangkat). */
+    fun dismissTemp(id: String) {
+        if (temp?.id == id) {
+            handler.removeCallbacks(collapseRunnable)
+            temp = null
+        }
+    }
+
     /** Hapus live activity / tutup isi sementara dengan id ini (mis. notifikasinya dihapus). */
     fun removeLive(id: String) {
         val had = lives.remove(id) != null
@@ -563,7 +581,7 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
 
     private fun rank(c: IslandContent): Int = when (c.kind) {
         Kind.CALL -> 5
-        Kind.TIMER -> 4
+        Kind.TIMER -> if (c.id == REC_ID) 6 else 4
         Kind.MEDIA -> if (c.playing) 3 else 1
         Kind.PROGRESS -> 2
         else -> 0
@@ -824,6 +842,7 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
         const val MEDIA_ID = "media"
         const val PANEL_ID = "panel"
         const val TIMER_ID = "dhev-timer"
+        const val REC_ID = "recording"
         const val PANEL_MS = 8000L
     }
 }

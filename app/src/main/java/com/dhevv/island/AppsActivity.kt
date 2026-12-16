@@ -2,98 +2,170 @@ package com.dhevv.island
 
 import android.app.Activity
 import android.content.Intent
-import android.graphics.Color
-import android.graphics.Typeface
+import android.graphics.drawable.Drawable
 import android.os.Bundle
+import android.text.Editable
+import android.text.TextWatcher
 import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
-import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 
-/** Pilih aplikasi mana saja yang boleh tampil di island (default: semua). */
+/**
+ * Daftar aplikasi bergaya hitam elegan.
+ *  - mode biasa  : aplikasi mana yang boleh tampil di island (default semua)
+ *  - mode favorit: pilih sampai [Prefs.MAX_FAVS] aplikasi untuk panel
+ */
 class AppsActivity : Activity() {
 
     companion object {
         const val EXTRA_FAV = "fav"
     }
 
-    private val bgColor = Color.argb(255, 11, 11, 15)
+    private class App(val pkg: String, val label: String, val row: View)
+
+    private val rows = ArrayList<App>()
+    private lateinit var counter: TextView
+    private var favMode = false
+
+    private fun dp(v: Float) = Ui.dp(this, v)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.statusBarColor = bgColor
-        window.navigationBarColor = bgColor
-        val favMode = intent.getBooleanExtra(EXTRA_FAV, false)
-        val d = resources.displayMetrics.density
-        fun dp(v: Int) = (v * d).toInt()
+        window.statusBarColor = Ui.BG
+        window.navigationBarColor = Ui.BG
+        favMode = intent.getBooleanExtra(EXTRA_FAV, false)
 
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(28), dp(20), dp(28))
-        }
-        root.addView(TextView(this).apply {
-            text = if (favMode) "Aplikasi favorit" else "Pilih aplikasi"
-            textSize = 26f
-            setTextColor(Color.WHITE)
-            typeface = Typeface.DEFAULT_BOLD
-        })
-        root.addView(TextView(this).apply {
-            text = if (favMode) {
-                "Pilih maksimal ${Prefs.MAX_FAVS} aplikasi. Muncul di panel saat island diketuk ketika sedang tidak dipakai."
-            } else {
-                "Matikan aplikasi yang tidak mau muncul di island. Berlaku untuk notifikasi, musik, timer, dan unduhan."
-            }
-            textSize = 13f
-            setTextColor(Color.argb(255, 170, 170, 182))
-            setPadding(0, dp(8), 0, dp(12))
-        })
-        val loading = TextView(this).apply {
-            text = "Memuat daftar aplikasi…"
-            setTextColor(Color.WHITE)
-        }
-        root.addView(loading)
+        val root = Ui.vbox(this)
+        root.setPadding(dp(20f), dp(26f), dp(20f), dp(40f))
 
-        val scroll = ScrollView(this).apply { setBackgroundColor(bgColor) }
-        val w = minOf(dp(560), resources.displayMetrics.widthPixels)
+        root.addView(Ui.text(this, "‹  Kembali", 15f, Ui.BLUE, true).apply {
+            setPadding(0, 0, 0, dp(14f))
+            setOnClickListener { finish() }
+        })
+        root.addView(Ui.text(this, if (favMode) "Aplikasi favorit" else "Aplikasi yang tampil", 28f, Ui.TEXT, true))
+        root.addView(
+            Ui.text(
+                this,
+                if (favMode) "Pilih sampai ${Prefs.MAX_FAVS} aplikasi. Muncul di halaman 2 panel (ketuk island yang diam, lalu geser ke kiri)."
+                else "Matikan aplikasi yang tidak ingin muncul di island. Berlaku untuk notifikasi, musik, timer, panggilan, dan unduhan.",
+                14f, Ui.TEXT2,
+            ).apply { setPadding(0, dp(6f), 0, dp(14f)) }
+        )
+
+        val search = EditText(this).apply {
+            hint = "Cari aplikasi"
+            setHintTextColor(Ui.TEXT3)
+            setTextColor(Ui.TEXT)
+            textSize = 15f
+            isSingleLine = true
+            background = Ui.rounded(this@AppsActivity, Ui.CARD2, 14f)
+            setPadding(dp(16f), dp(12f), dp(16f), dp(12f))
+        }
+        root.addView(search, Ui.lp())
+
+        counter = Ui.text(this, "", 12.5f, Ui.TEXT3, true).apply { setPadding(dp(6f), dp(16f), 0, dp(8f)) }
+        root.addView(counter)
+
+        val card = Ui.card(this)
+        val loading = Ui.text(this, "Memuat daftar aplikasi…", 14f, Ui.TEXT2).apply {
+            setPadding(dp(16f), dp(16f), dp(16f), dp(16f))
+        }
+        card.addView(loading)
+        root.addView(card)
+
+        val scroll = ScrollView(this).apply { setBackgroundColor(Ui.BG) }
+        val w = minOf(dp(760f), resources.displayMetrics.widthPixels)
         scroll.addView(root, FrameLayout.LayoutParams(w, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL))
         setContentView(scroll)
+
+        search.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                val q = s?.toString()?.trim()?.lowercase().orEmpty()
+                for (r in rows) {
+                    r.row.visibility = if (q.isEmpty() || r.label.lowercase().contains(q)) View.VISIBLE else View.GONE
+                }
+            }
+        })
 
         Thread {
             val pm = packageManager
             val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
             val apps = pm.queryIntentActivities(launcher, 0)
-                .map { it.activityInfo.packageName to it.loadLabel(pm).toString() }
-                .distinctBy { it.first }
-                .filter { it.first != packageName }
+                .distinctBy { it.activityInfo.packageName }
+                .filter { it.activityInfo.packageName != packageName }
+                .map {
+                    val icon: Drawable? = try {
+                        it.loadIcon(pm)
+                    } catch (_: Exception) {
+                        null
+                    }
+                    Triple(it.activityInfo.packageName, it.loadLabel(pm).toString(), icon)
+                }
                 .sortedBy { it.second.lowercase() }
             runOnUiThread {
                 if (isFinishing) return@runOnUiThread
-                root.removeView(loading)
-                val excluded = Prefs.excluded(this)
-                val favs = Prefs.favorites(this)
-                for ((pkg, label) in apps) {
-                    root.addView(Switch(this).apply {
-                        text = label
-                        textSize = 15f
-                        setTextColor(Color.WHITE)
-                        setPadding(0, dp(10), 0, dp(10))
-                        isChecked = if (favMode) pkg in favs else pkg !in excluded
-                        setOnCheckedChangeListener { sw, on ->
-                            if (favMode) {
-                                if (!Prefs.setFavorite(this@AppsActivity, pkg, on)) {
-                                    sw.isChecked = false
-                                    Toast.makeText(this@AppsActivity, "Maksimal ${Prefs.MAX_FAVS} aplikasi favorit", Toast.LENGTH_SHORT).show()
-                                }
-                            } else {
-                                Prefs.setExcluded(this@AppsActivity, pkg, !on)
-                            }
-                        }
-                    })
-                }
+                card.removeView(loading)
+                populate(card, apps)
             }
         }.start()
+    }
+
+    private fun populate(card: LinearLayout, apps: List<Triple<String, String, Drawable?>>) {
+        val excluded = Prefs.excluded(this)
+        val favs = Prefs.favorites(this)
+        apps.forEachIndexed { i, (pkg, label, icon) ->
+            val sw = IosSwitch(this)
+            sw.setChecked(if (favMode) pkg in favs else pkg !in excluded, false)
+            sw.onChange = { on ->
+                if (favMode) {
+                    if (!Prefs.setFavorite(this, pkg, on)) {
+                        sw.setChecked(false, true)
+                        Toast.makeText(this, "Maksimal ${Prefs.MAX_FAVS} aplikasi favorit", Toast.LENGTH_SHORT).show()
+                    }
+                } else {
+                    Prefs.setExcluded(this, pkg, !on)
+                }
+                updateCounter()
+            }
+
+            val row = Ui.hbox(this).apply {
+                setPadding(dp(16f), dp(10f), dp(14f), dp(10f))
+                minimumHeight = dp(58f)
+            }
+            row.addView(ImageView(this).apply { setImageDrawable(icon) }, LinearLayout.LayoutParams(dp(36f), dp(36f)))
+            row.addView(
+                Ui.text(this, label, 15.5f, Ui.TEXT, true).apply { maxLines = 1 },
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginStart = dp(14f)
+                    marginEnd = dp(10f)
+                },
+            )
+            row.addView(sw)
+
+            val wrap = Ui.vbox(this)
+            if (i > 0) wrap.addView(Ui.divider(this, 66f))
+            wrap.addView(row)
+            card.addView(wrap)
+            rows.add(App(pkg, label, wrap))
+        }
+        updateCounter()
+    }
+
+    private fun updateCounter() {
+        counter.text = if (favMode) {
+            "FAVORIT  ·  ${Prefs.favorites(this).size} DARI ${Prefs.MAX_FAVS}"
+        } else {
+            val off = Prefs.excluded(this).count { ex -> rows.any { it.pkg == ex } }
+            "${rows.size - off} DARI ${rows.size} APLIKASI TAMPIL"
+        }
     }
 }
