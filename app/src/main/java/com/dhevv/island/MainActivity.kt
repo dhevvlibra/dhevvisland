@@ -1,7 +1,10 @@
 package com.dhevv.island
 
 import android.Manifest
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
 import android.animation.LayoutTransition
+import android.animation.ValueAnimator
 import android.app.Activity
 import android.app.AlertDialog
 import android.app.DatePickerDialog
@@ -22,7 +25,10 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.view.Gravity
 import android.view.View
+import android.view.ViewAnimationUtils
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
+import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.EditText
@@ -51,7 +57,11 @@ class MainActivity : Activity() {
     private var previewToken = 0
     private var diagList: LinearLayout? = null
     private var silentDemo = false
-    private val longNames = listOf("Tidak ada", "Screenshot", "Senter", "Kunci", "Panel")
+    private val longNames = listOf("Tidak", "Screenshot", "Senter", "Kunci", "Panel", "Senyap")
+    private lateinit var host: FrameLayout
+    private var scroll: ScrollView? = null
+    private var toggle: ThemeToggle? = null
+    private var switching = false
 
     private val clearTestMedia = Runnable { Island.overlay?.onMedia(null) }
     private val clearTestTimer = Runnable { Island.overlay?.removeLive("test-timer") }
@@ -83,9 +93,18 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.statusBarColor = Ui.BG
-        window.navigationBarColor = Ui.BG
+        Ui.load(this)
+        Ui.applyBars(this)
+        host = FrameLayout(this)
+        val sc = buildScreen()
+        host.addView(sc, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        scroll = sc
+        setContentView(host)
+        refreshHeader()
+    }
 
+    /** Membangun seluruh layar dengan palet aktif (dipakai lagi saat ganti mode gelap/terang). */
+    private fun buildScreen(): ScrollView {
         val root = Ui.vbox(this)
         root.setPadding(dp(20f), dp(26f), dp(20f), dp(40f))
 
@@ -96,23 +115,105 @@ class MainActivity : Activity() {
         head.addView(titles, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         headerChip = FrameLayout(this)
         head.addView(headerChip)
+        val tg = ThemeToggle(this).apply {
+            background = Ui.ripple(this@MainActivity, Ui.CARD2, 20f, Ui.LINE)
+            setOnClickListener { switchTheme(this) }
+        }
+        toggle = tg
+        head.addView(tg, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            marginStart = dp(10f)
+        })
         root.addView(head)
 
-        val tabs = Ui.segmented(this, listOf("Beranda", "Fitur", "Tampilan", "Lainnya"), 0) { showTab(it) }
+        val tabs = Ui.segmented(this, listOf("Beranda", "Fitur", "Tampilan", "Lainnya"), tab) { showTab(it) }
         root.addView(tabs, Ui.lp().apply { topMargin = dp(18f) })
 
         page = Ui.vbox(this)
         page.layoutTransition = LayoutTransition().apply { enableTransitionType(LayoutTransition.CHANGING) }
         root.addView(page, Ui.lp().apply { topMargin = dp(6f) })
 
-        val scroll = ScrollView(this).apply {
+        val sc = ScrollView(this).apply {
             setBackgroundColor(Ui.BG)
             isVerticalScrollBarEnabled = false
         }
         val w = minOf(dp(760f), resources.displayMetrics.widthPixels)
-        scroll.addView(root, FrameLayout.LayoutParams(w, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL))
-        setContentView(scroll)
-        showTab(0)
+        sc.addView(root, FrameLayout.LayoutParams(w, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL))
+        showTab(tab)
+        return sc
+    }
+
+    /**
+     * Ganti mode gelap/terang dengan transisi lingkaran yang mengembang dari tombol di kanan atas.
+     * Layar baru dibangun di atas layar lama (posisi gulir sama), lalu dibuka perlahan.
+     */
+    private fun switchTheme(btn: ThemeToggle) {
+        if (switching) return
+        val old = scroll ?: return
+        switching = true
+        val fromBar = Ui.BG
+        val y = old.scrollY
+        val loc = IntArray(2)
+        val hostLoc = IntArray(2)
+        btn.getLocationInWindow(loc)
+        host.getLocationInWindow(hostLoc)
+        val cx = loc[0] - hostLoc[0] + btn.width / 2
+        val cy = loc[1] - hostLoc[1] + btn.height / 2
+        val fromMorph = btn.morph
+
+        Ui.dark = !Ui.dark
+        Prefs.setBool(this, Prefs.UI_DARK, Ui.dark)
+        val sc = buildScreen()
+        refreshHeader()
+        val newToggle = toggle
+        newToggle?.morph = fromMorph
+        sc.visibility = View.INVISIBLE
+        host.addView(sc, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        scroll = sc
+
+        sc.viewTreeObserver.addOnGlobalLayoutListener(object : ViewTreeObserver.OnGlobalLayoutListener {
+            override fun onGlobalLayout() {
+                sc.viewTreeObserver.removeOnGlobalLayoutListener(this)
+                sc.scrollTo(0, y)
+                val r = Math.hypot(
+                    maxOf(cx, host.width - cx).toDouble(),
+                    maxOf(cy, host.height - cy).toDouble(),
+                ).toFloat()
+                val ease = PathInterpolator(0.32f, 0f, 0.15f, 1f)
+                val reveal = ViewAnimationUtils.createCircularReveal(sc, cx, cy, 0f, r).apply {
+                    duration = 620L
+                    interpolator = ease
+                    addListener(object : AnimatorListenerAdapter() {
+                        override fun onAnimationEnd(animation: Animator) {
+                            host.removeView(old)
+                            window.decorView.setBackgroundColor(Ui.BG)
+                            switching = false
+                        }
+                    })
+                }
+                sc.visibility = View.VISIBLE
+                reveal.start()
+
+                // ikon matahari <-> bulan berubah bentuk
+                ValueAnimator.ofFloat(fromMorph, if (Ui.dark) 1f else 0f).apply {
+                    duration = 560L
+                    interpolator = PathInterpolator(0.34f, 1.4f, 0.4f, 1f)
+                    addUpdateListener { newToggle?.morph = it.animatedValue as Float }
+                    start()
+                }
+                // warna status bar & navigasi ikut berpindah halus
+                val toBar = Ui.BG
+                ValueAnimator.ofArgb(fromBar, toBar).apply {
+                    duration = 620L
+                    interpolator = ease
+                    addUpdateListener {
+                        val col = it.animatedValue as Int
+                        val flip = it.animatedFraction > 0.45f
+                        Ui.applyBars(this@MainActivity, col, if (flip) !Ui.dark else Ui.dark)
+                    }
+                    start()
+                }
+            }
+        })
     }
 
     override fun onResume() {
@@ -152,7 +253,8 @@ class MainActivity : Activity() {
         val stage = FrameLayout(this).apply {
             background = GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
-                intArrayOf(Color.rgb(34, 30, 44), Color.rgb(16, 15, 20), Color.rgb(10, 10, 12)),
+                if (Ui.dark) intArrayOf(Color.rgb(34, 30, 44), Color.rgb(16, 15, 20), Color.rgb(10, 10, 12))
+                else intArrayOf(Color.rgb(214, 210, 232), Color.rgb(232, 230, 240), Color.rgb(244, 244, 248)),
             ).apply { cornerRadius = dp(18f).toFloat() }
         }
         val iv = IslandView(this, PreviewCallbacks)
@@ -273,8 +375,8 @@ class MainActivity : Activity() {
         val trailing = if (ok) {
             Ui.text(this, "✓", 18f, Ui.GREEN, true)
         } else {
-            Ui.text(this, "Atur", 13f, Color.BLACK, true).apply {
-                background = Ui.rounded(this@MainActivity, Color.WHITE, 14f)
+            Ui.text(this, "Atur", 13f, Ui.ON_INV, true).apply {
+                background = Ui.rounded(this@MainActivity, Ui.INV, 14f)
                 setPadding(dp(14f), dp(6f), dp(14f), dp(6f))
             }
         }
@@ -457,7 +559,7 @@ class MainActivity : Activity() {
             Feature(
                 "✨", Ui.GRAY, "Panel cepat", "Ketuk island yang diam: jam, tombol cepat, musik, favorit, timer.",
                 "Ketuk island saat sedang tidak dipakai untuk membuka panel. Halaman 1 berisi jam, tanggal, baterai, alarm berikutnya, " +
-                    "lima tombol cepat (senter, screenshot, kunci layar, dering/getar, kalender), dan lagu terakhir. Geser ke kiri " +
+                    "lima tombol cepat (senter, screenshot, kunci layar, senyap/getar, kalender), dan lagu terakhir. Geser ke kiri " +
                     "untuk halaman 2 (aplikasi favorit, Recent apps, Pengaturan, timer cepat, fokus) dan halaman 3 (agenda & hitung " +
                     "mundur). Panel menutup sendiri setelah 8 detik tanpa sentuhan.",
                 null, "panel",
@@ -467,7 +569,7 @@ class MainActivity : Activity() {
                 })
                 box.addView(Ui.divider(this, 16f))
                 box.addView(Ui.text(this, "Tekan lama island", 15.5f, Ui.TEXT, true).apply { setPadding(dp(16f), dp(12f), dp(16f), dp(8f)) })
-                box.addView(Ui.segmented(this, longNames, Prefs.int(this, Prefs.LONG_ACTION).coerceIn(0, 4)) {
+                box.addView(Ui.segmented(this, longNames, Prefs.int(this, Prefs.LONG_ACTION).coerceIn(0, 5)) {
                     Prefs.setInt(this, Prefs.LONG_ACTION, it)
                 }, Ui.lp().apply { setMargins(dp(16f), 0, dp(16f), dp(10f)) })
                 box.addView(Ui.divider(this, 16f))
@@ -475,8 +577,19 @@ class MainActivity : Activity() {
                 box.addView(Ui.text(this, "Berlaku saat island diam atau compact. Kalau dipakai, ketukan biasa sedikit tertunda supaya bisa membedakan ketuk dua kali.", 12.5f, Ui.TEXT3).apply {
                     setPadding(dp(16f), 0, dp(16f), dp(8f))
                 })
-                box.addView(Ui.segmented(this, listOf("Tidak", "Senter", "Musik", "Screenshot", "Kunci", "Favorit"), Prefs.int(this, Prefs.DOUBLE_ACTION).coerceIn(0, 5)) {
+                box.addView(Ui.segmented(this, listOf("Tidak", "Senter", "Musik", "Screenshot", "Kunci", "Favorit", "Senyap"), Prefs.int(this, Prefs.DOUBLE_ACTION).coerceIn(0, 6)) {
                     Prefs.setInt(this, Prefs.DOUBLE_ACTION, it)
+                }, Ui.lp().apply { setMargins(dp(16f), 0, dp(16f), dp(10f)) })
+                box.addView(Ui.text(this, "Senyap = ganti cepat antara senyap dan dering. Di HyperOS mungkin diminta izin Jangan Ganggu sekali.", 12.5f, Ui.TEXT3).apply {
+                    setPadding(dp(16f), 0, dp(16f), dp(10f))
+                })
+                box.addView(Ui.divider(this, 16f))
+                box.addView(Ui.text(this, "Tombol lonceng di panel", 15.5f, Ui.TEXT, true).apply { setPadding(dp(16f), dp(12f), dp(16f), dp(2f)) })
+                box.addView(Ui.text(this, "Lonceng di panel mengganti dering ke mode ini, lalu kembali ke dering saat diketuk lagi.", 12.5f, Ui.TEXT3).apply {
+                    setPadding(dp(16f), 0, dp(16f), dp(8f))
+                })
+                box.addView(Ui.segmented(this, listOf("Senyap", "Getar"), Prefs.int(this, Prefs.BELL_MODE).coerceIn(0, 1)) {
+                    Prefs.setInt(this, Prefs.BELL_MODE, it)
                 }, Ui.lp().apply { setMargins(dp(16f), 0, dp(16f), dp(10f)) })
                 box.addView(Ui.divider(this, 16f))
                 box.addView(toggleRow("Getar halus", "Getaran kecil setiap kali island disentuh.", Prefs.HAPTIC, true))
@@ -723,7 +836,7 @@ class MainActivity : Activity() {
         } catch (_: Exception) {
             "?"
         }
-        about.addView(Ui.row(this, "🏝", Color.rgb(40, 40, 46), "Dhev Island", "Versi $ver", null))
+        about.addView(Ui.row(this, "🏝", if (Ui.dark) Color.rgb(40, 40, 46) else Color.rgb(60, 60, 68), "Dhev Island", "Versi $ver", null))
         page.addView(about)
     }
 
@@ -807,7 +920,7 @@ class MainActivity : Activity() {
             setPadding(dp(20f), dp(8f), dp(20f), 0)
             addView(input)
         }
-        val theme = android.R.style.Theme_DeviceDefault_Dialog_Alert
+        val theme = Ui.dialogTheme
         AlertDialog.Builder(this, theme)
             .setTitle("Hitung mundur baru")
             .setView(wrap)

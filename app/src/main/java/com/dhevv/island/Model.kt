@@ -99,6 +99,7 @@ class PanelState(
     val agenda: List<AgendaItem> = emptyList(),
     val agendaAllowed: Boolean = false,
     val countdown: CountdownItem? = null,
+    val ringer: Int = 0,                // 0 dering, 1 getar, 2 senyap
 )
 
 class AgendaItem(val id: Long, val title: String, val begin: Long, val allDay: Boolean)

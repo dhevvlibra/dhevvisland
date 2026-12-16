@@ -10,6 +10,7 @@ import android.graphics.Matrix
 import android.graphics.SweepGradient
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
@@ -259,16 +260,23 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
     private val iconFill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val btnFill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val btnStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
-    private val btnNormal = arrayOfNulls<Shader>(5)
-    private val btnActive = arrayOfNulls<Shader>(5)
-    private val btnRim = arrayOfNulls<Shader>(5)
-    private val btnAccents = intArrayOf(
-        Color.rgb(255, 150, 40),  // senter
-        Color.rgb(150, 110, 255), // kamera / screenshot
-        Color.rgb(150, 160, 175), // kunci
-        Color.rgb(255, 160, 50),  // lonceng
-        Color.rgb(255, 140, 40),  // kalender
-    )
+    // tombol pintasan: kaca gelap (belum aktif) -> kaca terang bercahaya (aktif)
+    private var btnBaseSh: Shader? = null
+    private var btnActSh: Shader? = null
+    private var btnBloomSh: Shader? = null
+    private var btnRimSh: Shader? = null
+    private var btnRimActSh: Shader? = null
+    private val btnS = Array(5) { Spring(0f, 420f, 36f, 0.002f) }   // 0 = belum aktif, 1 = aktif
+    private val popS = Array(5) { Spring(1f, 700f, 18f, 0.0005f) }  // "pop" saat ditekan
+    private val momentary = BooleanArray(5)
+    private val releaseMomentary = Runnable {
+        for (i in 0 until 5) if (momentary[i]) {
+            momentary[i] = false
+            if (i == 1 || i == 2 || i == 4) btnS[i].target = 0f
+        }
+        notifiedSettled = false
+        kick()
+    }
     private val ip = Path()
     private val shapePath = Path()
     private val pathA = Path()
@@ -608,6 +616,9 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
         if (!springsSettled()) return true
         if (wiggling()) return true
         if (shimmering()) return true
+        if (mode == Mode.EXPANDED && expC?.kind == Kind.PANEL) {
+            for (i in 0 until 5) if (!btnS[i].isSettled || !popS[i].isSettled) return true
+        }
         if (mode == Mode.EXPANDED && chargeFx && expC?.kind == Kind.CHARGING) return true
         if (mode == Mode.COMPACT) {
             val c = cmpC
@@ -651,6 +662,10 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
         pY.step(dt)
         pageS.step(dt)
         tS.step(dt)
+        for (i in 0 until 5) {
+            btnS[i].step(dt)
+            popS[i].step(dt)
+        }
         phase += dt
         if (phase > 1000f) phase = 0f
 
@@ -1247,26 +1262,29 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
         cardStroke.strokeWidth = max(dp(1f), U(2f))
         btnStroke.strokeWidth = max(dp(1f), U(2.5f))
 
-        val h = U(132f)
-        val dark = Color.rgb(28, 28, 30)
-        for (i in 0 until 5) {
-            val acc = btnAccents[i]
-            btnNormal[i] = LinearGradient(
-                0f, 0f, 0f, h,
-                intArrayOf(Color.rgb(50, 50, 53), dark, blend(dark, acc, 0.38f)),
-                floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP,
-            )
-            btnActive[i] = LinearGradient(
-                0f, 0f, 0f, h,
-                intArrayOf(blend(Color.rgb(60, 60, 63), acc, 0.25f), blend(dark, acc, 0.35f), blend(dark, acc, 0.8f)),
-                floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP,
-            )
-            btnRim[i] = LinearGradient(
-                0f, 0f, 0f, h,
-                intArrayOf(Color.argb(70, 255, 255, 255), Color.argb(14, 255, 255, 255), Color.argb(14, 255, 255, 255), Color.argb(190, Color.red(acc), Color.green(acc), Color.blue(acc))),
-                floatArrayOf(0f, 0.45f, 0.72f, 1f), Shader.TileMode.CLAMP,
-            )
-        }
+        val bw = U(138f)
+        val bh = U(132f)
+        btnBaseSh = LinearGradient(
+            0f, 0f, 0f, bh, intArrayOf(Color.rgb(46, 46, 49), Color.rgb(24, 24, 27), Color.rgb(13, 13, 15)),
+            floatArrayOf(0f, 0.5f, 1f), Shader.TileMode.CLAMP,
+        )
+        btnActSh = LinearGradient(
+            0f, 0f, 0f, bh, intArrayOf(Color.rgb(100, 100, 105), Color.rgb(58, 58, 62), Color.rgb(42, 42, 46)),
+            floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP,
+        )
+        btnBloomSh = RadialGradient(
+            bw / 2f, bh * 1.04f, bw * 0.62f,
+            intArrayOf(Color.argb(190, 255, 255, 255), Color.argb(60, 255, 255, 255), Color.TRANSPARENT),
+            floatArrayOf(0f, 0.45f, 1f), Shader.TileMode.CLAMP,
+        )
+        btnRimSh = LinearGradient(
+            0f, 0f, 0f, bh, intArrayOf(Color.argb(95, 255, 255, 255), Color.argb(26, 255, 255, 255), Color.argb(46, 255, 255, 255)),
+            floatArrayOf(0f, 0.5f, 1f), Shader.TileMode.CLAMP,
+        )
+        btnRimActSh = LinearGradient(
+            0f, 0f, 0f, bh, intArrayOf(Color.argb(180, 255, 255, 255), Color.argb(70, 255, 255, 255), Color.argb(215, 255, 255, 255)),
+            floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP,
+        )
         bmpCache.clear()
         artKey = "\u0000"
         panel?.let { preparePanelBitmaps(it) }
@@ -1275,7 +1293,17 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
 
     fun setPanel(p: PanelState, resetPage: Boolean = false) {
         panel = p
-        if (resetPage) pageS.snap(0f)
+        btnS[0].target = if (p.torch) 1f else 0f
+        btnS[3].target = if (p.ringer != 0) 1f else 0f
+        if (resetPage) {
+            pageS.snap(0f)
+            for (i in 0 until 5) {
+                momentary[i] = false
+                if (i == 1 || i == 2 || i == 4) btnS[i].target = 0f
+                btnS[i].snap(btnS[i].target)
+                popS[i].snap(1f)
+            }
+        }
         preparePanelBitmaps(p)
         pctStr = "${p.battery}%"
         alarmStr = p.alarm ?: "--:--"
@@ -1405,17 +1433,12 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
         for (i in 0 until 5) {
             val l = x(63f + i * 159f)
             val t = y(220f)
-            val active = when (i) {
-                0 -> p.torch
-                3 -> p.vibrate
-                else -> false
-            }
             val enabled = when (i) {
                 0 -> p.hasTorch
                 1, 2 -> p.canGlobal
                 else -> true
             }
-            glassButton(canvas, i, l, t, active, enabled, a)
+            glassButton(canvas, i, l, t, enabled, p.ringer, a)
             val code = when (i) {
                 0 -> PanelCode.TORCH
                 1 -> PanelCode.SHOT
@@ -1429,27 +1452,180 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
         drawMusicCard(canvas, p, ox, oy, a)
     }
 
-    private fun glassButton(canvas: Canvas, i: Int, l: Float, t: Float, active: Boolean, enabled: Boolean, a: Float) {
+    /** Tombol kaca dengan transisi halus belum aktif -> aktif (latar, cahaya bawah, pinggiran, ikon). */
+    private fun glassButton(canvas: Canvas, i: Int, l: Float, t: Float, enabled: Boolean, ringer: Int, a: Float) {
         val w = U(138f)
         val h = U(132f)
         val r = U(32f)
+        val p = btnS[i].value.coerceIn(0f, 1f)
+        val pop = popS[i].value
         val ea = a * (if (enabled) 1f else 0.4f)
         val al = (255 * ea.coerceIn(0f, 1f)).toInt()
         canvas.save()
-        canvas.translate(l, t)
+        canvas.translate(l + w / 2f, t + h / 2f)
+        canvas.scale(pop, pop)
+        canvas.translate(-w / 2f, -h / 2f)
         rectU.set(0f, 0f, w, h)
-        btnFill.shader = if (active) btnActive[i] else btnNormal[i]
+        btnFill.shader = btnBaseSh
         btnFill.alpha = al
         canvas.drawRoundRect(rectU, r, r, btnFill)
-        btnStroke.shader = btnRim[i]
-        btnStroke.alpha = al
+        if (p > 0.01f) {
+            btnFill.shader = btnActSh
+            btnFill.alpha = (al * p).toInt()
+            canvas.drawRoundRect(rectU, r, r, btnFill)
+            btnFill.shader = btnBloomSh
+            canvas.drawRoundRect(rectU, r, r, btnFill)
+        }
         rectU.inset(btnStroke.strokeWidth / 2f, btnStroke.strokeWidth / 2f)
+        btnStroke.shader = btnRimSh
+        btnStroke.alpha = (al * (1f - p)).toInt()
         canvas.drawRoundRect(rectU, r, r, btnStroke)
-        val iconColor = if (active && i == 0) Color.rgb(255, 214, 10) else Color.WHITE
-        setA(iconPaint, iconColor, ea)
-        setA(iconFill, iconColor, ea)
-        val type = if (i == 3 && active) 5 else i
-        drawLineIcon(canvas, type, w / 2f, h / 2f, U(68f))
+        if (p > 0.01f) {
+            btnStroke.shader = btnRimActSh
+            btnStroke.alpha = (al * p).toInt()
+            canvas.drawRoundRect(rectU, r, r, btnStroke)
+        }
+
+        val size = U(70f)
+        val cx = w / 2f
+        val cy = h / 2f
+        when (i) {
+            2 -> drawLockMorph(canvas, cx, cy, size, p, ea)
+            4 -> {
+                setA(iconPaint, Color.WHITE, ea)
+                setA(iconFill, Color.WHITE, ea)
+                drawLineIcon(canvas, 4, cx, cy, size)
+            }
+            else -> {
+                // ikon garis memudar keluar, ikon penuh muncul sambil sedikit membesar
+                if (p < 0.99f) {
+                    setA(iconPaint, Color.WHITE, ea * (1f - p))
+                    setA(iconFill, Color.WHITE, ea * (1f - p))
+                    drawLineIcon(canvas, i, cx, cy, size * (1f - 0.08f * p))
+                }
+                if (p > 0.01f) {
+                    val type = if (i == 3) (if (ringer == 1) 5 else 6) else i
+                    drawFilledIcon(canvas, type, cx, cy, size * (0.86f + 0.14f * p), ea * p)
+                }
+            }
+        }
+        canvas.restore()
+    }
+
+    /** Gembok: belum aktif = terkunci garis; aktif = terbuka dan terisi. Shackle terangkat & kaki kanan terlepas. */
+    /** Umpan balik langsung saat tombol diketuk: pop kenyal + pindah ke tampilan aktif. */
+    private fun pressButton(i: Int) {
+        popS[i].value = 0.9f
+        popS[i].velocity = 0f
+        if (i == 0 || i == 3) {
+            btnS[i].target = if (btnS[i].target > 0.5f) 0f else 1f // langsung terasa, dikoreksi status asli setelahnya
+        } else {
+            momentary[i] = true
+            btnS[i].target = 1f
+            removeCallbacks(releaseMomentary)
+            postDelayed(releaseMomentary, 700L)
+        }
+        notifiedSettled = false
+        kick()
+    }
+
+    private fun drawLockMorph(canvas: Canvas, cx: Float, cy: Float, size: Float, p: Float, a: Float) {
+        canvas.save()
+        canvas.translate(cx - size / 2f, cy - size / 2f)
+        canvas.scale(size / 24f, size / 24f)
+        iconPaint.strokeWidth = 1.7f
+        val lift = 2.2f * p
+        setA(iconPaint, Color.WHITE, a)
+        ip.reset()
+        ip.moveTo(7.6f, 11f)
+        ip.lineTo(7.6f, 7.7f - lift)
+        ip.arcTo(7.6f, 3.3f - lift, 16.4f, 12.1f - lift, 180f, 180f, false)
+        ip.lineTo(16.4f, 11f + (9.7f - lift - 11f) * p)
+        canvas.drawPath(ip, iconPaint)
+        rectU.set(5f, 11f, 19f, 21.6f)
+        if (p < 0.99f) {
+            setA(iconPaint, Color.WHITE, a * (1f - p))
+            canvas.drawRoundRect(rectU, 2.6f, 2.6f, iconPaint)
+        }
+        if (p > 0.01f) {
+            setA(iconFill, Color.WHITE, a * p)
+            canvas.drawRoundRect(rectU, 2.6f, 2.6f, iconFill)
+        }
+        // lubang kunci: putih di gembok garis, gelap di gembok penuh
+        val keyCol = blend(Color.WHITE, Color.rgb(20, 20, 22), p)
+        setA(iconFill, keyCol, a)
+        canvas.drawCircle(12f, 15.3f, 1.15f, iconFill)
+        setA(iconPaint, keyCol, a)
+        canvas.drawLine(12f, 15.6f, 12f, 18.1f, iconPaint)
+        canvas.restore()
+    }
+
+    /** Ikon penuh (aktif). 0 senter, 1 kamera, 5 getar, 6 lonceng senyap (dicoret). */
+    private fun drawFilledIcon(canvas: Canvas, type: Int, cx: Float, cy: Float, size: Float, a: Float) {
+        canvas.save()
+        canvas.translate(cx - size / 2f, cy - size / 2f)
+        canvas.scale(size / 24f, size / 24f)
+        iconPaint.strokeWidth = 1.7f
+        setA(iconFill, Color.WHITE, a)
+        setA(iconPaint, Color.WHITE, a)
+        val dark = Color.rgb(22, 22, 24)
+        when (type) {
+            0 -> { // senter menyala
+                canvas.drawLine(8f, 3.2f, 16f, 3.2f, iconPaint)
+                ip.reset()
+                ip.moveTo(7.6f, 5.6f); ip.lineTo(16.4f, 5.6f); ip.lineTo(15f, 10.4f); ip.lineTo(9f, 10.4f); ip.close()
+                canvas.drawPath(ip, iconFill)
+                rectU.set(9f, 10.4f, 15f, 22f)
+                canvas.drawRoundRect(rectU, 1.8f, 1.8f, iconFill)
+                setA(iconPaint, dark, a)
+                canvas.drawLine(12f, 14f, 12f, 16.4f, iconPaint)
+            }
+            1 -> { // kamera
+                rectU.set(2.6f, 7f, 21.4f, 19.6f)
+                canvas.drawRoundRect(rectU, 3f, 3f, iconFill)
+                ip.reset()
+                ip.moveTo(7.6f, 7.4f); ip.lineTo(9.4f, 4.5f); ip.lineTo(14.6f, 4.5f); ip.lineTo(16.4f, 7.4f); ip.close()
+                canvas.drawPath(ip, iconFill)
+                setA(iconPaint, dark, a)
+                iconPaint.strokeWidth = 1.9f
+                canvas.drawCircle(12f, 13.2f, 3.6f, iconPaint)
+                setA(iconFill, dark, a)
+                canvas.drawCircle(18.1f, 9.7f, 0.8f, iconFill)
+            }
+            5 -> { // getar
+                rectU.set(8f, 3.5f, 16f, 20.5f)
+                canvas.drawRoundRect(rectU, 2f, 2f, iconFill)
+                canvas.drawLine(4.6f, 8f, 4.6f, 16f, iconPaint)
+                canvas.drawLine(19.4f, 8f, 19.4f, 16f, iconPaint)
+                canvas.drawLine(1.8f, 10f, 1.8f, 14f, iconPaint)
+                canvas.drawLine(22.2f, 10f, 22.2f, 14f, iconPaint)
+            }
+            else -> { // lonceng penuh, dicoret = senyap
+                ip.reset()
+                ip.moveTo(6f, 16.4f)
+                ip.lineTo(6f, 11f)
+                ip.cubicTo(6f, 7.4f, 8.6f, 5f, 12f, 5f)
+                ip.cubicTo(15.4f, 5f, 18f, 7.4f, 18f, 11f)
+                ip.lineTo(18f, 16.4f)
+                ip.lineTo(19.6f, 18f)
+                ip.lineTo(4.4f, 18f)
+                ip.close()
+                canvas.drawPath(ip, iconFill)
+                ip.reset()
+                ip.arcTo(9.8f, 16f, 14.2f, 21.4f, 0f, 180f, true)
+                ip.close()
+                canvas.drawPath(ip, iconFill)
+                canvas.drawCircle(12f, 3.7f, 1.25f, iconFill)
+                if (type == 6) {
+                    iconPaint.strokeWidth = 2.6f
+                    setA(iconPaint, dark, a)
+                    canvas.drawLine(4.5f, 3.6f, 19.5f, 20.6f, iconPaint)
+                    iconPaint.strokeWidth = 1.5f
+                    setA(iconPaint, Color.WHITE, a)
+                    canvas.drawLine(3.4f, 4.6f, 18.4f, 21.6f, iconPaint)
+                }
+            }
+        }
         canvas.restore()
     }
 
@@ -1462,18 +1638,11 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
         val fillA = iconFill.alpha
         when (type) {
             0 -> { // senter
+                canvas.drawLine(8f, 3.2f, 16f, 3.2f, iconPaint)
                 ip.reset()
-                ip.moveTo(12f, 1.3f); ip.lineTo(12f, 3.6f)
-                ip.moveTo(7.3f, 2.6f); ip.lineTo(8.6f, 4.5f)
-                ip.moveTo(16.7f, 2.6f); ip.lineTo(15.4f, 4.5f)
+                ip.moveTo(7.6f, 5.6f); ip.lineTo(16.4f, 5.6f); ip.lineTo(15f, 10.4f); ip.lineTo(9f, 10.4f); ip.close()
                 canvas.drawPath(ip, iconPaint)
-                ip.reset()
-                ip.moveTo(7f, 6.4f); ip.lineTo(17f, 6.4f); ip.lineTo(15f, 10.6f); ip.lineTo(9f, 10.6f); ip.close()
-                iconFill.alpha = fillA / 3
-                canvas.drawPath(ip, iconFill)
-                iconFill.alpha = fillA
-                canvas.drawPath(ip, iconPaint)
-                rectU.set(9f, 10.6f, 15f, 22f)
+                rectU.set(9f, 10.4f, 15f, 22f)
                 canvas.drawRoundRect(rectU, 1.8f, 1.8f, iconPaint)
                 canvas.drawLine(12f, 14f, 12f, 16.4f, iconPaint)
             }
@@ -1943,7 +2112,17 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
             if (eS.value > 0.5f) {
                 for (i in 0 until panelCount) {
                     if (panelHits[i].contains(x, y)) {
-                        cb.onPanel(panelCodes[i])
+                        val code = panelCodes[i]
+                        val bi = when (code) {
+                            PanelCode.TORCH -> 0
+                            PanelCode.SHOT -> 1
+                            PanelCode.LOCK -> 2
+                            PanelCode.RINGER -> 3
+                            PanelCode.CALENDAR -> 4
+                            else -> -1
+                        }
+                        if (bi >= 0) pressButton(bi)
+                        cb.onPanel(code)
                         return
                     }
                 }

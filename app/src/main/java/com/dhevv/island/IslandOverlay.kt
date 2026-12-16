@@ -443,6 +443,7 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
                 val fav = Prefs.favorites(ctx).firstOrNull()
                 if (fav != null) launchApp(fav) else Toast.makeText(ctx, "Belum ada aplikasi favorit", Toast.LENGTH_SHORT).show()
             }
+            6 -> toggleSilent()
         }
     }
 
@@ -490,6 +491,11 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
             agenda = if (Agenda.enabled(ctx)) extras.agendaCache else emptyList(),
             agendaAllowed = Agenda.enabled(ctx),
             countdown = Prefs.countdowns(ctx).firstOrNull { it.at > System.currentTimeMillis() },
+            ringer = when (am.ringerMode) {
+                AudioManager.RINGER_MODE_VIBRATE -> 1
+                AudioManager.RINGER_MODE_SILENT -> 2
+                else -> 0
+            },
         )
     }
 
@@ -502,13 +508,13 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
                 collapse()
             }
             PanelCode.TORCH -> toggleTorch()
-            PanelCode.SHOT -> globalAfterCollapse(AccessibilityService.GLOBAL_ACTION_TAKE_SCREENSHOT, 550L)
-            PanelCode.LOCK -> globalAfterCollapse(AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN, 250L)
+            PanelCode.SHOT -> globalAfterCollapse(AccessibilityService.GLOBAL_ACTION_TAKE_SCREENSHOT, 550L, 230L)
+            PanelCode.LOCK -> globalAfterCollapse(AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN, 250L, 260L)
             PanelCode.RECENTS -> globalAfterCollapse(AccessibilityService.GLOBAL_ACTION_RECENTS, 0L)
-            PanelCode.CALENDAR -> {
+            PanelCode.CALENDAR -> handler.postDelayed({
                 launch(Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_CALENDAR))
                 collapse()
-            }
+            }, 230L)
             PanelCode.SETTINGS -> {
                 launch(Intent(ctx, MainActivity::class.java))
                 collapse()
@@ -559,13 +565,16 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
         }
     }
 
-    private fun globalAfterCollapse(action: Int, delayMs: Long) {
+    private fun globalAfterCollapse(action: Int, delayMs: Long, showFirst: Long = 0L) {
         if (!canGlobal) {
             Toast.makeText(ctx, "Fitur ini butuh mode Aksesibilitas", Toast.LENGTH_SHORT).show()
             return
         }
-        collapse()
-        handler.postDelayed({ (ctx as? AccessibilityService)?.performGlobalAction(action) }, delayMs)
+        // showFirst: beri waktu animasi tombol aktif terlihat dulu sebelum panel menutup
+        handler.postDelayed({
+            collapse()
+            handler.postDelayed({ (ctx as? AccessibilityService)?.performGlobalAction(action) }, delayMs)
+        }, showFirst)
     }
 
     private fun findTorch(): String? = try {
@@ -585,17 +594,39 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
         }
     }
 
+    /** Tombol lonceng di panel: dering <-> senyap (atau getar, sesuai pengaturan). */
     private fun toggleRinger() {
+        val target = if (Prefs.int(ctx, Prefs.BELL_MODE) == 1) AudioManager.RINGER_MODE_VIBRATE else AudioManager.RINGER_MODE_SILENT
+        setRinger(if (am.ringerMode == AudioManager.RINGER_MODE_NORMAL) target else AudioManager.RINGER_MODE_NORMAL)
+        handler.postDelayed({ refreshPanel() }, 150L)
+    }
+
+    /** Senyap <-> dering (untuk tahan lama & ketuk dua kali). */
+    private fun toggleSilent() {
+        setRinger(if (am.ringerMode == AudioManager.RINGER_MODE_NORMAL) AudioManager.RINGER_MODE_SILENT else AudioManager.RINGER_MODE_NORMAL)
+        handler.postDelayed({ refreshPanel() }, 150L)
+    }
+
+    private fun setRinger(mode: Int) {
         try {
-            am.ringerMode = if (am.ringerMode == AudioManager.RINGER_MODE_NORMAL) {
-                AudioManager.RINGER_MODE_VIBRATE
-            } else {
-                AudioManager.RINGER_MODE_NORMAL
+            am.ringerMode = mode
+            if (mode == AudioManager.RINGER_MODE_SILENT && am.ringerMode != AudioManager.RINGER_MODE_SILENT) {
+                // beberapa ROM menolak tanpa izin; coba lewat getar dulu
+                am.ringerMode = AudioManager.RINGER_MODE_VIBRATE
+                am.ringerMode = AudioManager.RINGER_MODE_SILENT
+            }
+        } catch (_: SecurityException) {
+            Toast.makeText(ctx, "Izinkan akses Jangan Ganggu untuk Dhev Island", Toast.LENGTH_LONG).show()
+            try {
+                ctx.startActivity(
+                    Intent(android.provider.Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+            } catch (_: Exception) {
             }
         } catch (_: Exception) {
-            Toast.makeText(ctx, "Tidak bisa mengubah mode dering (Jangan Ganggu aktif?)", Toast.LENGTH_SHORT).show()
+            Toast.makeText(ctx, "Tidak bisa mengubah mode dering", Toast.LENGTH_SHORT).show()
         }
-        handler.postDelayed({ refreshPanel() }, 150L)
     }
 
     override fun onPanelSeek(fraction: Float) {
@@ -916,6 +947,7 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
             2 -> toggleTorch()
             3 -> if (canGlobal) (ctx as? AccessibilityService)?.performGlobalAction(AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN)
             4 -> openPanel()
+            5 -> toggleSilent()
             else -> {}
         }
     }

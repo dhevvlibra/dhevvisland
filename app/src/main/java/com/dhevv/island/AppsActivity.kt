@@ -40,8 +40,8 @@ class AppsActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.statusBarColor = Ui.BG
-        window.navigationBarColor = Ui.BG
+        Ui.load(this)
+        Ui.applyBars(this)
         favMode = intent.getBooleanExtra(EXTRA_FAV, false)
         hideMode = !favMode && intent.getBooleanExtra(EXTRA_HIDE, false)
 

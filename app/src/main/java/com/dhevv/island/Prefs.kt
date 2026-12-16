@@ -44,6 +44,8 @@ object Prefs {
     const val NET_MODE = "netMode"         // 0 mati, 1 saat unduh besar, 2 selalu
     const val DOUBLE_ACTION = "doubleAction" // 0 tidak ada, 1 senter, 2 putar/jeda, 3 screenshot, 4 kunci, 5 favorit pertama
     const val POMO_FOCUS = "pomoFocus"
+    const val BELL_MODE = "bellMode"       // tombol lonceng di panel: 0 senyap, 1 getar
+    const val UI_DARK = "uiDark"
     const val POMO_BREAK = "pomoBreak"
     const val HAPTIC = "fHaptic"
     const val LONG_ACTION = "longAction" // 0 tidak ada, 1 screenshot, 2 senter, 3 kunci layar, 4 buka panel
