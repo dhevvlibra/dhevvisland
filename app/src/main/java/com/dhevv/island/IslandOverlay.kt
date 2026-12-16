@@ -732,7 +732,7 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
             }
             Mode.COMPACT -> {
                 val t = top()
-                if (t?.kind == Kind.MEDIA) openPanel() else if (t != null) showTemp(t, 6000L)
+                if (t != null) showTemp(t, 6000L)
             }
             Mode.IDLE -> openPanel()
         }

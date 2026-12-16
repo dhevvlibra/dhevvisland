@@ -643,33 +643,15 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
         val left = cx - w / 2f
         islandRect.set(left, 0f, left + w, h)
         val tsv = tS.value.coerceIn(0f, 1f)
-        val bodyTop = min(tsv * panelTop(), max(h - pillH, 0f))
-        val bodyH = h - bodyTop
-        val r = min(bodyH / 2f, dp(34f) + (max(U(90f), dp(34f)) - dp(34f)) * tsv)
+        val r = min(h / 2f, dp(34f) + (max(U(80f), dp(34f)) - dp(34f)) * tsv)
 
         canvas.save()
         canvas.scale(pX.value, pY.value, cx, 0f)
-        drawHalo(canvas, left, bodyTop, w, h, r, vis)
+        drawHalo(canvas, left, 0f, w, h, r, vis)
         setA(bg, Color.BLACK, vis)
         setA(stroke, STROKE, vis)
-        if (bodyTop > 0.5f) {
-            // panel: "tab" seukuran pill di atas, badan panel tumbuh dari bawahnya
-            bodyRect.set(left, bodyTop, left + w, h)
-            tabRect.set(cx - pillW / 2f, 0f, cx + pillW / 2f, pillH)
-            pathA.reset()
-            pathA.addRoundRect(bodyRect, r, r, Path.Direction.CW)
-            pathB.reset()
-            pathB.addRoundRect(tabRect, pillH / 2f, pillH / 2f, Path.Direction.CW)
-            shapePath.op(pathA, pathB, Path.Op.UNION)
-            canvas.drawPath(shapePath, bg)
-            canvas.drawPath(shapePath, stroke)
-            setA(fill, Color.WHITE, vis * tsv * 0.9f)
-            rect2.set(cx - dp(13f), pillH / 2f - dp(1.6f), cx + dp(13f), pillH / 2f + dp(1.6f))
-            canvas.drawRoundRect(rect2, dp(1.6f), dp(1.6f), fill)
-        } else {
-            canvas.drawRoundRect(islandRect, r, r, bg)
-            canvas.drawRoundRect(islandRect, r, r, stroke)
-        }
+        canvas.drawRoundRect(islandRect, r, r, bg)
+        canvas.drawRoundRect(islandRect, r, r, stroke)
         canvas.clipRect(islandRect)
 
         val cc = cmpC
@@ -949,7 +931,7 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
 
     private fun U(v: Float) = v * uPx
 
-    private fun panelTop() = pillH - dp(4f)
+    private fun panelTop() = 0f
 
     private fun panelH() = panelTop() + U(405f)
 
