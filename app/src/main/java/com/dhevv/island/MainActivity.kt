@@ -43,6 +43,7 @@ class MainActivity : Activity() {
     private var preview: IslandView? = null
     private var previewToken = 0
     private var diagList: LinearLayout? = null
+    private var silentDemo = false
     private val longNames = listOf("Tidak ada", "Screenshot", "Senter", "Kunci", "Panel")
 
     private val clearTestMedia = Runnable { Island.overlay?.onMedia(null) }
@@ -167,7 +168,7 @@ class MainActivity : Activity() {
         val chips = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         for ((label, what) in listOf(
             "Panel" to "panel", "Notifikasi" to "notif", "Musik" to "media",
-            "Panggilan" to "call", "Rekaman" to "rec", "Unduhan" to "dl",
+            "Panggilan" to "call", "Senyap" to "silent", "Rekaman" to "rec", "Unduhan" to "dl",
         )) {
             chips.addView(Ui.pill(this, label, what == "panel") { previewDemo(what) }, Ui.lp(ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 marginEnd = dp(8f)
@@ -342,8 +343,10 @@ class MainActivity : Activity() {
             ),
             Feature(
                 "🔕", Ui.PURPLE, "Mode dering", "Pemberitahuan saat berganti dering, getar, atau senyap.",
-                "Saat kamu menekan tombol volume sampai ke getar atau senyap, island menampilkan mode yang sedang aktif.",
-                Prefs.F_RINGER, null,
+                "Saat mode dering berganti (dering, getar, atau senyap), island melebar jadi pill kecil dengan ikon lonceng dan " +
+                    "nama modenya, lalu bergoyang cepat ke kanan-kiri dan meredam halus seperti menggeleng. Lonceng ikut " +
+                    "berayun seperti berbunyi; saat senyap lonceng dicoret dan berwarna merah.",
+                Prefs.F_RINGER, "silent",
             ),
             Feature(
                 "🎧", Ui.TEAL, "Headset & Bluetooth", "Earbuds, headset, dan speaker tersambung atau terputus.",
@@ -521,7 +524,7 @@ class MainActivity : Activity() {
         })
         val items = listOf(
             "Panel" to "panel", "Notifikasi" to "notif", "Musik" to "media", "Panggilan" to "call",
-            "Rekaman" to "rec", "Timer" to "timer", "Unduhan" to "dl", "Charging" to "charge",
+            "Rekaman" to "rec", "Timer" to "timer", "Unduhan" to "dl", "Senyap" to "silent",
         )
         for (rowItems in items.chunked(4)) {
             val r = LinearLayout(this).apply {
@@ -674,6 +677,16 @@ class MainActivity : Activity() {
                 kind = Kind.PROGRESS, icon = icon, title = "Mengunduh video_liburan.mp4", text = "64%  ·  Chrome",
                 key = "p-dl", accent = C_BLUE, progress = 0.64f,
             )
+            "silent" -> {
+                silentDemo = !silentDemo
+                if (silentDemo) {
+                    IslandContent(kind = Kind.RINGER, icon = null, glyph = "🔕", title = "Senyap", text = "",
+                        key = "p-silent" + System.nanoTime(), accent = C_RED, variant = 2)
+                } else {
+                    IslandContent(kind = Kind.RINGER, icon = null, glyph = "🔔", title = "Dering", text = "",
+                        key = "p-ring" + System.nanoTime(), accent = C_GRAY, variant = 0)
+                }
+            }
             "charge" -> IslandContent(
                 kind = Kind.CHARGING, icon = null, title = "Mengisi daya", text = "62%", key = "p-charge", progress = 0.62f,
             )
@@ -710,7 +723,7 @@ class MainActivity : Activity() {
             later(7000L) { v.show(Mode.IDLE, null) }
         } else {
             v.show(Mode.EXPANDED, c)
-            later(4000L) { v.show(Mode.IDLE, null) }
+            later(if (c.kind == Kind.RINGER) 2200L else 4000L) { v.show(Mode.IDLE, null) }
         }
     }
 
@@ -760,6 +773,7 @@ class MainActivity : Activity() {
                 h.post(dlStep)
             }
             "charge" -> sample("charge")?.let { o.onCharging(it) }
+            "silent" -> sample("silent")?.let { o.onSystem(it, 2200L) }
         }
     }
 

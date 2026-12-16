@@ -39,6 +39,7 @@ class IslandContent(
     val badge: Drawable? = null,
     val glyph: String? = null,
     val accent: Int = C_GREEN,
+    val variant: Int = 0,
     val playing: Boolean = false,
     val progress: Float = 0f,
     val chronoBase: Long = 0L,

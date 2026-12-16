@@ -27,6 +27,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
@@ -85,6 +86,10 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
     private var expW = 0f
     private var showIdle = true
     private var shadow = 0.6f
+
+    // goyang kanan-kiri saat mode dering berubah (uptimeMillis mulai; 0 = tidak aktif)
+    private var wiggleAt = 0L
+    private val ringerW: Float get() = pillW + dp(190f)
 
     val smallW: Int get() = (pillW + dp(156f) + dp(24f)).toInt()
     val smallH: Int get() = (compactH + dp(24f)).toInt()
@@ -380,7 +385,10 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
         mode = newMode
         if (c != null) {
             when (newMode) {
-                Mode.EXPANDED -> setExpanded(c)
+                Mode.EXPANDED -> {
+                    setExpanded(c)
+                    if (c.kind == Kind.RINGER) wiggleAt = SystemClock.uptimeMillis() + 170L // tunggu island melebar dulu
+                }
                 Mode.COMPACT -> {
                     prepare(c)
                     cmpC = c
@@ -419,7 +427,9 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
     private fun compactWFor(c: IslandContent?): Float =
         pillW + dp(if (c != null && isChrono(c.kind)) 156f else 110f)
 
-    private fun baseHFor(c: IslandContent?): Float = if (c?.kind == Kind.PANEL) panelH() else dp(
+    private fun baseHFor(c: IslandContent?): Float = if (c?.kind == Kind.PANEL) panelH()
+    else if (c?.kind == Kind.RINGER) max(compactH + dp(8f), dp(44f))
+    else dp(
         when (c?.kind) {
             Kind.MEDIA -> 156f
             Kind.NOTIFICATION, null -> 92f
@@ -494,8 +504,13 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
             aS.isSettled && vS.isSettled && pX.isSettled && pY.isSettled &&
             pageS.isSettled && tS.isSettled && expPending == null
 
+    private fun wiggleT(): Float = (SystemClock.uptimeMillis() - wiggleAt) / 1000f
+
+    private fun wiggling(): Boolean = wiggleAt > 0L && wiggleT() < WIGGLE_SEC
+
     private fun busy(): Boolean {
         if (!springsSettled()) return true
+        if (wiggling()) return true
         if (mode == Mode.COMPACT) {
             val c = cmpC
             if (c != null && c.kind == Kind.MEDIA && c.playing) return true
@@ -646,6 +661,11 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
         val r = min(h / 2f, dp(34f) + (max(U(80f), dp(34f)) - dp(34f)) * tsv)
 
         canvas.save()
+        if (wiggling()) {
+            // goyang seperti menggeleng: sinus cepat yang meredam halus
+            val t = wiggleT()
+            if (t > 0f) canvas.translate(dp(5.5f) * exp(-t / 0.2f) * sin(2f * Math.PI.toFloat() * 7.5f * t), 0f)
+        }
         canvas.scale(pX.value, pY.value, cx, 0f)
         drawHalo(canvas, left, 0f, w, h, r, vis)
         setA(bg, Color.BLACK, vis)
@@ -720,6 +740,11 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
             drawPanel(canvas, cx, a)
             return
         }
+        if (c.kind == Kind.RINGER) {
+            actionCount = 0
+            drawRinger(canvas, c, cx, a)
+            return
+        }
         val l0 = cx - expW / 2f
         val r0 = l0 + expW
         val pad = dp(16f)
@@ -755,6 +780,43 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
         }
         actionCount = 0
         if (hasActionRow(c)) drawActions(canvas, c, l0, r0, baseHFor(c) - dp(2f), a)
+    }
+
+    /** Pill mode dering: lonceng (berdering) / getar / lonceng dicoret di kiri, nama mode di kanan. */
+    private fun drawRinger(canvas: Canvas, c: IslandContent, cx: Float, a: Float) {
+        val w = ringerW
+        val l0 = cx - w / 2f
+        val cy = baseHFor(c) / 2f
+        val r = dp(15f)
+        val icx = l0 + dp(7f) + r
+        val col = when (c.variant) {
+            2 -> C_RED
+            1 -> C_ORANGE
+            else -> Color.rgb(72, 72, 78)
+        }
+        setA(fill, col, a)
+        canvas.drawCircle(icx, cy, r, fill)
+
+        val size = dp(19f)
+        val t = wiggleT()
+        val ang = if (wiggling() && t > 0f) 26f * exp(-t / 0.28f) * sin(2f * Math.PI.toFloat() * 6f * t) else 0f
+        setA(iconPaint, Color.WHITE, a)
+        setA(iconFill, Color.WHITE, a)
+        canvas.save()
+        canvas.rotate(ang, icx, cy - size * 0.38f) // berayun dari gantungan lonceng
+        drawLineIcon(canvas, if (c.variant == 1) 5 else 3, icx, cy, size)
+        canvas.restore()
+        if (c.variant == 2) {
+            val d = size * 0.44f
+            iconPaint.strokeWidth = dp(3.6f)
+            setA(iconPaint, col, a)
+            canvas.drawLine(icx - d, cy - d, icx + d, cy + d, iconPaint)
+            iconPaint.strokeWidth = dp(1.8f)
+            setA(iconPaint, Color.WHITE, a)
+            canvas.drawLine(icx - d, cy - d, icx + d, cy + d, iconPaint)
+        }
+        setA(sidePaint, if (c.variant == 0) Color.WHITE else col, a)
+        canvas.drawText(c.title, l0 + w - dp(16f), cy + sidePaint.textSize * 0.35f, sidePaint)
     }
 
     private fun drawIcon(canvas: Canvas, c: IslandContent, big: Boolean, x: Float, y: Float, size: Float, a: Float) {
@@ -935,7 +997,11 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
 
     private fun panelH() = panelTop() + U(405f)
 
-    private fun expWFor(c: IslandContent?) = if (c?.kind == Kind.PANEL) panelW else expW
+    private fun expWFor(c: IslandContent?) = when (c?.kind) {
+        Kind.PANEL -> panelW
+        Kind.RINGER -> ringerW
+        else -> expW
+    }
 
     private fun blend(c1: Int, c2: Int, t: Float): Int {
         val k = t.coerceIn(0f, 1f)
@@ -1638,6 +1704,7 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
 
     private companion object {
         const val MAX_EXP_H = 160f
+        const val WIGGLE_SEC = 0.9f
         const val HALO_LAYERS = 7
     }
 }

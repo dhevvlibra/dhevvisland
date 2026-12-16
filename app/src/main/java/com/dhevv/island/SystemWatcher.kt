@@ -209,21 +209,24 @@ class SystemWatcher(private val ctx: Context, private val o: IslandOverlay) {
 
     private fun showRinger() {
         if (SystemClock.elapsedRealtime() - lastRecChange < 4000L || rawRec) return
-        val (glyph, title, text, color) = when (am.ringerMode) {
-            AudioManager.RINGER_MODE_SILENT -> Quad("🔕", "Mode Senyap", "Semua suara dimatikan", C_ORANGE)
-            AudioManager.RINGER_MODE_VIBRATE -> Quad("📳", "Mode Getar", "Hanya getar", C_ORANGE)
-            else -> Quad("🔔", "Mode Dering", "Suara dering aktif", C_BLUE)
+        val (variant, title, glyph, color) = when (am.ringerMode) {
+            AudioManager.RINGER_MODE_SILENT -> Quad("2", "Senyap", "🔕", C_RED)
+            AudioManager.RINGER_MODE_VIBRATE -> Quad("1", "Getar", "📳", C_ORANGE)
+            else -> Quad("0", "Dering", "🔔", C_GRAY)
         }
+        Island.log("Mode dering → $title")
         o.onSystem(
             IslandContent(
                 kind = Kind.RINGER,
                 icon = null,
                 title = title,
-                text = text,
-                key = "ringer-$title",
+                text = "",
+                key = "ringer-$title-" + SystemClock.uptimeMillis(),
                 glyph = glyph,
                 accent = color,
-            )
+                variant = variant.toInt(),
+            ),
+            2200L,
         )
     }
 
