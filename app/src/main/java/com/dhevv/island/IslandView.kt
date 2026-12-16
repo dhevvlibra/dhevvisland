@@ -294,6 +294,19 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
     private var downY = 0f
     private var downOnIsland = false
     private var longFired = false
+    private val pressFx = Runnable {
+        if (!downOnIsland) return@Runnable
+        if (mode == Mode.EXPANDED) {
+            pX.target = 0.985f
+            pY.target = 0.985f
+        } else {
+            // squash: melebar & memendek, lalu memantul balik saat dilepas
+            pX.target = 1.04f
+            pY.target = 0.88f
+        }
+        notifiedSettled = false
+        kick()
+    }
     private val longPress = Runnable {
         if (downOnIsland && mode != Mode.EXPANDED) {
             longFired = true
@@ -661,6 +674,7 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
         Choreographer.getInstance().removeFrameCallback(frameCb)
         removeCallbacks(secTick)
         removeCallbacks(longPress)
+        removeCallbacks(pressFx)
         scheduled = false
         super.onDetachedFromWindow()
     }
@@ -1861,28 +1875,25 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
                 downOnIsland = !islandRect.isEmpty && touchRect.contains(x, y)
                 longFired = false
                 removeCallbacks(longPress)
+                removeCallbacks(pressFx)
                 if (downOnIsland) {
-                    if (mode == Mode.EXPANDED) {
-                        pX.target = 0.985f
-                        pY.target = 0.985f
-                    } else {
-                        // squash: melebar & memendek, lalu memantul balik saat dilepas
-                        pX.target = 1.04f
-                        pY.target = 0.88f
-                        postDelayed(longPress, ViewConfiguration.getLongPressTimeout().toLong())
-                    }
-                    notifiedSettled = false
-                    kick()
+                    // efek tekan (gepeng/kenyal) hanya kalau jari ditahan; ketukan cepat langsung diproses
+                    postDelayed(pressFx, PRESS_FX_MS)
+                    if (mode != Mode.EXPANDED) postDelayed(longPress, ViewConfiguration.getLongPressTimeout().toLong())
                     cb.onIslandHaptic(false)
                 }
                 return downOnIsland
             }
             MotionEvent.ACTION_MOVE -> {
-                if (abs(x - downX) > slop || abs(y - downY) > slop) removeCallbacks(longPress)
+                if (abs(x - downX) > slop || abs(y - downY) > slop) {
+                    removeCallbacks(longPress)
+                    removeCallbacks(pressFx)
+                }
                 return downOnIsland
             }
             MotionEvent.ACTION_UP -> {
                 removeCallbacks(longPress)
+                removeCallbacks(pressFx)
                 pX.target = 1f
                 pY.target = 1f
                 kick()
@@ -1911,6 +1922,7 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
             }
             MotionEvent.ACTION_CANCEL -> {
                 removeCallbacks(longPress)
+                removeCallbacks(pressFx)
                 pX.target = 1f
                 pY.target = 1f
                 kick()
@@ -2001,6 +2013,7 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
         const val WIGGLE_SEC = 0.9f
         const val SHIMMER_MS = 950L
         const val DOUBLE_MS = 260L
+        const val PRESS_FX_MS = 110L
         const val PAGES = 3
         val SPEEDS = floatArrayOf(0.6f, 0.8f, 1f, 1.25f, 1.55f)
         const val HALO_LAYERS = 7

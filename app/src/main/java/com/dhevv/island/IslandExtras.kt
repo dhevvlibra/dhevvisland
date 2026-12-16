@@ -219,10 +219,27 @@ class IslandExtras(private val ctx: Context, private val o: IslandOverlay) {
 
     private val reminded = HashSet<String>()
 
+    /** Agenda 24 jam ke depan untuk panel (diperbarui di latar tiap 30 detik, panel tidak perlu menunggu). */
+    @Volatile
+    var agendaCache: List<AgendaItem> = emptyList()
+        private set
+
+    /** Kalender dibaca di thread latar supaya animasi island tidak pernah tersendat. */
     private fun agendaTick() {
         if (!Agenda.enabled(ctx)) return
+        Thread {
+            val day = Agenda.next(ctx, 24 * 3_600_000L, 3)
+            val soon = Agenda.next(ctx, 2 * 3_600_000L, 6)
+            h.post {
+                agendaCache = day
+                remind(soon)
+            }
+        }.start()
+    }
+
+    private fun remind(events: List<AgendaItem>) {
         val now = System.currentTimeMillis()
-        for (e in Agenda.next(ctx, 2 * 3_600_000L, 6)) {
+        for (e in events) {
             if (e.allDay) continue
             val id = "ag-" + e.id + "-" + e.begin
             val left = e.begin - now

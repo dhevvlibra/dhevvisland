@@ -86,6 +86,8 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
     private var torchId: String? = null
     private var torchOn = false
     private var lastPanel: PanelState? = null
+    private var favKeys: List<String>? = null
+    private var favCache: List<FavApp> = emptyList()
     private val likedKeys = HashSet<String>()
     private var timerEnd = 0L
     private var timerMin = 0
@@ -112,6 +114,8 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
     private val mediaExpire = Runnable { removeLive(MEDIA_ID) }
     private val dropRefresh = Runnable { setHighRefresh(false) }
     private val unblur = Runnable { setBlur(false) }
+    private val blurOnTask = Runnable { if (view.mode == Mode.EXPANDED) setBlur(true) }
+    private val refreshOnTask = Runnable { setHighRefresh(true) }
 
     private val displayListener = object : DisplayManager.DisplayListener {
         override fun onDisplayAdded(displayId: Int) {}
@@ -454,14 +458,19 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
             null
         }
         val pm = ctx.packageManager
-        val favs = Prefs.favorites(ctx).mapNotNull { pkg ->
-            try {
-                val ai = pm.getApplicationInfo(pkg, 0)
-                FavApp(pkg, pm.getApplicationLabel(ai).toString(), pm.getApplicationIcon(ai))
-            } catch (_: Exception) {
-                null
+        val favList = Prefs.favorites(ctx)
+        if (favList != favKeys) {
+            favKeys = favList
+            favCache = favList.mapNotNull { pkg ->
+                try {
+                    val ai = pm.getApplicationInfo(pkg, 0)
+                    FavApp(pkg, pm.getApplicationLabel(ai).toString(), pm.getApplicationIcon(ai))
+                } catch (_: Exception) {
+                    null
+                }
             }
         }
+        val favs = favCache
         return PanelState(
             battery = pct,
             charging = charging,
@@ -478,7 +487,7 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
             timerEnd = timerEnd,
             focusPhase = extras.focusPhase,
             focusEnd = extras.focusEnd,
-            agenda = if (Agenda.enabled(ctx)) Agenda.next(ctx, 24 * 3_600_000L, 3) else emptyList(),
+            agenda = if (Agenda.enabled(ctx)) extras.agendaCache else emptyList(),
             agendaAllowed = Agenda.enabled(ctx),
             countdown = Prefs.countdowns(ctx).firstOrNull { it.at > System.currentTimeMillis() },
         )
@@ -757,7 +766,8 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
         if (!attached) return
         updateTouch(mode, c)
         handler.removeCallbacks(unblur)
-        if (mode == Mode.EXPANDED) setBlur(true) else if (blurOn) handler.postDelayed(unblur, 180L)
+        handler.removeCallbacks(blurOnTask)
+        if (mode == Mode.EXPANDED) handler.post(blurOnTask) else if (blurOn) handler.postDelayed(unblur, 180L)
 
         if (mode == Mode.EXPANDED && !big) {
             // Mode cadangan: besarkan window dulu, animasi mulai SETELAH window selesai berubah ukuran.
@@ -920,7 +930,10 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
 
     override fun onIslandAnimStart() {
         handler.removeCallbacks(dropRefresh)
-        setHighRefresh(true)
+        if (!highRefresh) {
+            handler.removeCallbacks(refreshOnTask)
+            handler.post(refreshOnTask)
+        }
     }
 
     override fun onIslandSettled() {
