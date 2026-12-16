@@ -1,6 +1,10 @@
 package com.dhevv.island
 
 import android.app.PendingIntent
+import android.content.ComponentName
+import android.content.Context
+import android.content.pm.PackageManager
+import android.service.notification.NotificationListenerService
 import android.app.RemoteInput
 import android.graphics.Bitmap
 import android.graphics.Color
@@ -126,6 +130,31 @@ object Island {
 
     /** Riwayat deteksi terakhir (untuk layar Diagnostik). */
     val events = ArrayDeque<String>()
+
+    /** Izin akses notifikasi sudah diberikan? (belum tentu tersambung) */
+    fun listenerAllowed(c: Context): Boolean =
+        (android.provider.Settings.Secure.getString(c.contentResolver, "enabled_notification_listeners") ?: "")
+            .contains(c.packageName)
+
+    /**
+     * Minta sistem menyambungkan ulang pembaca notifikasi. HyperOS kadang tidak menyambungkannya lagi
+     * setelah aplikasi di-update. [hard] = matikan-nyalakan komponennya (lebih ampuh).
+     */
+    fun rebindListener(c: Context, hard: Boolean = false) {
+        val cn = ComponentName(c, IslandListener::class.java)
+        if (hard) {
+            try {
+                val pm = c.packageManager
+                pm.setComponentEnabledSetting(cn, PackageManager.COMPONENT_ENABLED_STATE_DISABLED, PackageManager.DONT_KILL_APP)
+                pm.setComponentEnabledSetting(cn, PackageManager.COMPONENT_ENABLED_STATE_ENABLED, PackageManager.DONT_KILL_APP)
+            } catch (_: Exception) {
+            }
+        }
+        try {
+            NotificationListenerService.requestRebind(cn)
+        } catch (_: Exception) {
+        }
+    }
 
     fun log(msg: String) {
         val t = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date())

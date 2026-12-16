@@ -110,6 +110,7 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        if (Island.listener == null && Island.listenerAllowed(this)) Island.rebindListener(this)
         refreshHeader()
         if (tab == 0 || tab == 3) showTab(tab) // status / diagnostik bisa berubah
     }
@@ -185,7 +186,8 @@ class MainActivity : Activity() {
 
         // --- persiapan
         val a11y = Island.a11yActive
-        val listener = (Settings.Secure.getString(contentResolver, "enabled_notification_listeners") ?: "").contains(packageName)
+        val allowed = Island.listenerAllowed(this)
+        val listener = allowed && Island.listener != null
         val notifPerm = Build.VERSION.SDK_INT < 33 ||
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
         val battery = getSystemService(PowerManager::class.java)?.isIgnoringBatteryOptimizations(packageName) == true
@@ -205,9 +207,15 @@ class MainActivity : Activity() {
             })
         }
         setup.addView(Ui.divider(this))
-        setup.addView(setupRow("🔔", Ui.RED, "Akses notifikasi", "Wajib. Supaya island bisa membaca notifikasi, panggilan, timer, unduhan, dan musik dari semua aplikasi.", listener) {
-            startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-        })
+        if (allowed && !listener) {
+            setup.addView(setupRow("🔔", Ui.RED, "Akses notifikasi terputus", "Izinnya sudah ada, tapi HyperOS belum menyambungkannya, jadi musik & notifikasi tidak masuk ke island. Ketuk Atur untuk menyambung ulang. Kalau tetap terputus: matikan lalu nyalakan lagi akses notifikasi Dhev Island, dan aktifkan Mulai otomatis di Info aplikasi.", false) {
+                reconnect()
+            })
+        } else {
+            setup.addView(setupRow("🔔", Ui.RED, "Akses notifikasi", "Wajib. Supaya island bisa membaca notifikasi, panggilan, timer, unduhan, dan musik dari semua aplikasi.", listener) {
+                startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+            })
+        }
         setup.addView(Ui.divider(this))
         setup.addView(setupRow("💬", Ui.ORANGE, "Notifikasi aplikasi ini", "Dipakai untuk notifikasi kecil saat mode cadangan berjalan (Android 13+).", notifPerm) {
             if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
@@ -571,6 +579,7 @@ class MainActivity : Activity() {
         diag.addView(list)
         val dRow = Ui.hbox(this).apply { setPadding(dp(16f), dp(4f), dp(16f), dp(14f)) }
         dRow.addView(Ui.pill(this, "Segarkan", false) { fillDiag() })
+        dRow.addView(Ui.pill(this, "Sambungkan ulang", false) { reconnect() }, Ui.lp(ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(8f) })
         dRow.addView(Ui.pill(this, "Hapus", false) {
             Island.events.clear()
             fillDiag()
@@ -611,6 +620,25 @@ class MainActivity : Activity() {
                 setPadding(0, dp(3f), 0, dp(3f))
             })
         }
+    }
+
+    /** Sambung ulang pembaca notifikasi; kalau tetap gagal, buka pengaturannya. */
+    private fun reconnect() {
+        if (!Island.listenerAllowed(this)) {
+            startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+            return
+        }
+        toast("Menyambungkan ulang akses notifikasi…")
+        Island.rebindListener(this, hard = true)
+        h.postDelayed({
+            if (Island.listener != null) {
+                toast("Tersambung ✓")
+                showTab(tab)
+            } else {
+                toast("Masih terputus. Matikan lalu nyalakan lagi akses notifikasi Dhev Island.")
+                startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+            }
+        }, 2500L)
     }
 
     private fun startFallback() {

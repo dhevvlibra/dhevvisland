@@ -66,6 +66,7 @@ class IslandListener : NotificationListenerService() {
     override fun onListenerConnected() {
         super.onListenerConnected()
         Island.listener = this
+        Island.log("Akses notifikasi tersambung")
         val cn = ComponentName(this, IslandListener::class.java)
         try {
             val m = getSystemService(MediaSessionManager::class.java)
@@ -123,12 +124,15 @@ class IslandListener : NotificationListenerService() {
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification) {
-        tokenControllers.remove(sbn.key)?.let {
-            try {
-                it.unregisterCallback(mediaCallback)
-            } catch (_: Exception) {
+        try {
+            tokenControllers.remove(sbn.key)?.let {
+                try {
+                    it.unregisterCallback(mediaCallback)
+                } catch (_: Exception) {
+                }
+                publishMedia()
             }
-            publishMedia()
+        } catch (_: Exception) {
         }
         lastSeen.remove(sbn.key)
         callStarts.remove(sbn.key)
