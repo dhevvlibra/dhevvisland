@@ -119,6 +119,7 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
         null,
     )
     private val wavePath = Path()
+    private val wavePath2 = Path()
 
     // ketuk dua kali
     private var lastTapAt = 0L
@@ -805,6 +806,14 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
             val pe = (h - compactH) / max(eh - compactH, 1f)
             val a = eS.value.coerceIn(0f, 1f) * smooth(0.55f, 0.97f, pe) *
                 aS.value.coerceIn(0f, 1f) * vis
+            if (a > 0.01f && ec.kind == Kind.CHARGING && chargeFx) {
+                canvas.save()
+                wavePath.reset()
+                wavePath.addRoundRect(islandRect, r, r, Path.Direction.CW)
+                canvas.clipPath(wavePath)
+                drawWave(canvas, left, left + w, h, ec.progress, a)
+                canvas.restore()
+            }
             if (a > 0.01f) {
                 val pc = pe.coerceIn(0f, 1.05f)
                 val s = min(0.88f + 0.12f * pc, (w - dp(6f)) / expWFor(ec)).coerceAtLeast(0.6f)
@@ -890,17 +899,17 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
             val amp = dp(if (layer == 0) 4f else 3f)
             val len = dp(if (layer == 0) 90f else 64f)
             val ph = t * (if (layer == 0) 2.6f else -2f) + layer * 1.7f
-            wavePath.reset()
-            wavePath.moveTo(l0, h)
+            wavePath2.reset()
+            wavePath2.moveTo(l0, h)
             var x = l0
             while (x <= r0 + dp(8f)) {
-                wavePath.lineTo(x, level + amp * sin((x - l0) / len * 2f * Math.PI.toFloat() + ph))
+                wavePath2.lineTo(x, level + amp * sin((x - l0) / len * 2f * Math.PI.toFloat() + ph))
                 x += dp(8f)
             }
-            wavePath.lineTo(r0, h)
-            wavePath.close()
+            wavePath2.lineTo(r0, h)
+            wavePath2.close()
             setA(fill, C_GREEN, a * (if (layer == 0) 0.22f else 0.14f))
-            canvas.drawPath(wavePath, fill)
+            canvas.drawPath(wavePath2, fill)
         }
     }
 
@@ -944,7 +953,6 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
         val r0 = l0 + expW
         val pad = dp(16f)
         val isz = iconSize(c.kind)
-        if (c.kind == Kind.CHARGING && chargeFx) drawWave(canvas, l0, r0, expHFor(c), c.progress, a)
         drawIcon(canvas, c, true, l0 + pad, pad, isz, a)
 
         val tx = l0 + pad + isz + dp(12f)
