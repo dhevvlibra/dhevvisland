@@ -121,6 +121,8 @@ object Island {
     var a11yActive = false
     var pendingReply: PendingReply? = null
     var lastMedia: LastMedia? = null
+    var listener: IslandListener? = null
+    var mediaStatus = "Belum ada data"
 
     /** Riwayat deteksi terakhir (untuk layar Diagnostik). */
     val events = ArrayDeque<String>()

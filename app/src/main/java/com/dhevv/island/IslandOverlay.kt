@@ -149,6 +149,9 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
         } catch (_: Exception) {
         }
         showRest()
+        // listener notifikasi bisa tersambung lebih dulu dari island; tanpa ini musik yang sudah
+        // diputar sebelum island menyala baru muncul saat lagu berganti
+        handler.postDelayed({ Island.listener?.refreshAll() }, 300L)
     }
 
     fun stop() {

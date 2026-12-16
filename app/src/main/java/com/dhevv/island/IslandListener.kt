@@ -14,6 +14,7 @@ import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.media.MediaMetadata
 import android.media.session.MediaController
+import android.media.session.MediaSession
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
 import android.os.Build
@@ -46,6 +47,9 @@ class IslandListener : NotificationListenerService() {
 
     private var msm: MediaSessionManager? = null
     private var controllers: List<MediaController> = emptyList()
+    /** Pemutar yang ditemukan lewat notifikasi musiknya (cadangan kalau daftar sesi sistem kosong / telat). */
+    private val tokenControllers = HashMap<String, MediaController>()
+    private var lastMediaLog = ""
 
     private val sessionsListener = MediaSessionManager.OnActiveSessionsChangedListener { list ->
         bindControllers(list ?: emptyList())
@@ -61,6 +65,7 @@ class IslandListener : NotificationListenerService() {
 
     override fun onListenerConnected() {
         super.onListenerConnected()
+        Island.listener = this
         val cn = ComponentName(this, IslandListener::class.java)
         try {
             val m = getSystemService(MediaSessionManager::class.java)
@@ -76,7 +81,29 @@ class IslandListener : NotificationListenerService() {
         }
     }
 
+    /** Dipanggil saat island baru menyala: kirim ulang musik & live activity yang sudah berjalan. */
+    fun refreshAll() {
+        try {
+            val m = msm ?: getSystemService(MediaSessionManager::class.java)
+            bindControllers(m.getActiveSessions(ComponentName(this, IslandListener::class.java)))
+        } catch (_: Exception) {
+            publishMedia()
+        }
+        try {
+            activeNotifications?.forEach { handle(it, initial = true) }
+        } catch (_: Exception) {
+        }
+    }
+
     override fun onListenerDisconnected() {
+        if (Island.listener === this) Island.listener = null
+        for (mc in tokenControllers.values) {
+            try {
+                mc.unregisterCallback(mediaCallback)
+            } catch (_: Exception) {
+            }
+        }
+        tokenControllers.clear()
         try {
             msm?.removeOnActiveSessionsChangedListener(sessionsListener)
         } catch (_: Exception) {
@@ -96,6 +123,13 @@ class IslandListener : NotificationListenerService() {
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification) {
+        tokenControllers.remove(sbn.key)?.let {
+            try {
+                it.unregisterCallback(mediaCallback)
+            } catch (_: Exception) {
+            }
+            publishMedia()
+        }
         lastSeen.remove(sbn.key)
         callStarts.remove(sbn.key)
         main.post { Island.overlay?.removeLive(sbn.key) }
@@ -108,8 +142,27 @@ class IslandListener : NotificationListenerService() {
         val n = sbn.notification ?: return
         if (n.flags and Notification.FLAG_GROUP_SUMMARY != 0) return
         val ex = n.extras ?: return
-        // musik/video ditangani lewat MediaSession (lebih lengkap)
-        if (n.category == Notification.CATEGORY_TRANSPORT || ex.containsKey(Notification.EXTRA_MEDIA_SESSION)) return
+        // musik/video ditangani lewat MediaSession (lebih lengkap). Token sesi dari notifikasinya dipakai
+        // juga, supaya pemutar tetap terdeteksi walau daftar sesi dari sistem kosong atau terlambat.
+        if (n.category == Notification.CATEGORY_TRANSPORT || ex.containsKey(Notification.EXTRA_MEDIA_SESSION)) {
+            @Suppress("DEPRECATION")
+            val token = try {
+                ex.getParcelable<MediaSession.Token>(Notification.EXTRA_MEDIA_SESSION)
+            } catch (_: Exception) {
+                null
+            }
+            if (token != null && tokenControllers[sbn.key]?.sessionToken != token) {
+                try {
+                    tokenControllers.remove(sbn.key)?.unregisterCallback(mediaCallback)
+                    val mc = MediaController(this, token)
+                    mc.registerCallback(mediaCallback, main)
+                    tokenControllers[sbn.key] = mc
+                } catch (_: Exception) {
+                }
+            }
+            publishMedia()
+            return
+        }
 
         val app = appInfo(ex, pkg)
         val appIcon = loadAppIcon(app, pkg)
@@ -366,9 +419,18 @@ class IslandListener : NotificationListenerService() {
             Island.overlay?.onMedia(null)
             return
         }
-        val c = controllers.firstOrNull { it.playbackState?.state == PlaybackState.STATE_PLAYING }
-            ?: controllers.firstOrNull()
-        if (c == null || Prefs.excluded(this).contains(c.packageName)) {
+        // gabungkan sesi dari sistem + sesi dari notifikasi musik (tanpa duplikat)
+        val all = ArrayList<MediaController>(controllers)
+        for (mc in tokenControllers.values) {
+            if (all.none { it.sessionToken == mc.sessionToken }) all.add(mc)
+        }
+        val excluded = Prefs.excluded(this)
+        val usable = all.filter { it.packageName !in excluded }
+        val c = usable.firstOrNull { it.playbackState?.state == PlaybackState.STATE_PLAYING }
+            ?: usable.firstOrNull { it.playbackState?.state == PlaybackState.STATE_BUFFERING }
+            ?: usable.firstOrNull()
+        if (c == null) {
+            mediaLog(if (all.isEmpty()) "tidak ada pemutar aktif" else "pemutar ada tapi aplikasinya dimatikan di daftar aplikasi")
             Island.overlay?.onMedia(null)
             return
         }
@@ -380,13 +442,16 @@ class IslandListener : NotificationListenerService() {
         val artist = md?.getString(MediaMetadata.METADATA_KEY_ARTIST)
             ?: md?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)
             ?: ""
+        val app = loadAppLabel(null, c.packageName)
         if (title == null || st == PlaybackState.STATE_NONE || st == PlaybackState.STATE_STOPPED ||
             st == PlaybackState.STATE_ERROR
         ) {
+            mediaLog("$app · ${stateName(st)}" + if (title == null) " · tanpa judul" else "")
             Island.overlay?.onMedia(null)
             return
         }
-        val playing = st == PlaybackState.STATE_PLAYING
+        val playing = st == PlaybackState.STATE_PLAYING || st == PlaybackState.STATE_BUFFERING
+        mediaLog("$app · ${stateName(st)} · $title" + if (Island.overlay == null) " · island belum aktif" else "")
         val art = md?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
             ?: md?.getBitmap(MediaMetadata.METADATA_KEY_ART)
         rememberMedia(c.packageName, title, artist, art)
@@ -440,6 +505,24 @@ class IslandListener : NotificationListenerService() {
             },
         )
         Island.overlay?.onMedia(content)
+    }
+
+    private fun stateName(st: Int): String = when (st) {
+        PlaybackState.STATE_PLAYING -> "diputar"
+        PlaybackState.STATE_PAUSED -> "dijeda"
+        PlaybackState.STATE_BUFFERING -> "memuat"
+        PlaybackState.STATE_STOPPED -> "berhenti"
+        PlaybackState.STATE_NONE -> "tanpa status"
+        PlaybackState.STATE_ERROR -> "error"
+        else -> "status $st"
+    }
+
+    /** Catat status musik ke Diagnostik (hanya saat berubah). */
+    private fun mediaLog(s: String) {
+        Island.mediaStatus = s
+        if (s == lastMediaLog) return
+        lastMediaLog = s
+        Island.log("Musik: $s")
     }
 
     /** Simpan lagu terakhir (gambar dikecilkan) untuk tombol "lanjutkan" di panel. */

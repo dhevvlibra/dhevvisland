@@ -592,6 +592,13 @@ class MainActivity : Activity() {
     private fun fillDiag() {
         val list = diagList ?: return
         list.removeAllViews()
+        val lis = Island.listener != null
+        list.addView(Ui.text(this, (if (lis) "✓" else "✗") + "  Akses notifikasi tersambung", 13f, if (lis) Ui.GREEN else Ui.ORANGE, true).apply {
+            setPadding(0, dp(2f), 0, dp(2f))
+        })
+        list.addView(Ui.text(this, "♪  Musik: " + Island.mediaStatus, 13f, Ui.TEXT, true).apply {
+            setPadding(0, dp(2f), 0, dp(8f))
+        })
         if (Island.events.isEmpty()) {
             list.addView(Ui.text(this, "Belum ada catatan. Coba kirim notifikasi atau putar musik.", 13f, Ui.TEXT3).apply {
                 setPadding(0, dp(4f), 0, dp(4f))
