@@ -864,7 +864,7 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
         val vis = vS.value.coerceIn(0f, 1f)
         val w = max(wS.value, 0f)
         val h = max(hS.value, 0f)
-        if (vis < 0.01f || w < 1f || h < 1f) {
+        if (handoff || vis < 0.01f || w < 1f || h < 1f) {
             islandRect.setEmpty()
             return
         }
@@ -873,6 +873,7 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
         islandRect.set(left, 0f, left + w, h)
         val tsv = tS.value.coerceIn(0f, 1f)
         val r = min(h / 2f, dp(34f) + (max(U(80f), dp(34f)) - dp(34f)) * tsv)
+        lastR = r
 
         canvas.save()
         if (wiggling()) {
@@ -1589,6 +1590,30 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
     }
 
     /** Gembok: belum aktif = terkunci garis; aktif = terbuka dan terisi. Shackle terangkat & kaki kanan terlepas. */
+    // ---- serah terima ke layar obrolan: island "berubah" jadi kotak obrolan
+    private var handoff = false
+    private var lastR = 0f
+
+    /** Island disembunyikan seketika karena digantikan kotak obrolan yang bentuknya sama persis. */
+    fun setHandoff(on: Boolean) {
+        handoff = on
+        notifiedSettled = false
+        invalidate()
+        kick()
+    }
+
+    /** Bentuk island saat ini: lebar, tinggi, radius (px). */
+    fun shapeNow(): FloatArray = floatArrayOf(max(wS.value, 1f), max(hS.value, 1f), if (lastR > 0f) lastR else hS.value / 2f)
+
+    /** Bentuk yang sedang dituju island (dipakai saat obrolan menutup kembali ke island). */
+    fun restShape(): FloatArray {
+        val h = max(hS.target, 1f)
+        return floatArrayOf(max(wS.target, 1f), h, min(h / 2f, dp(34f)))
+    }
+
+    /** Faktor kecepatan animasi dari pengaturan. */
+    fun speedFactor(): Float = speed
+
     /** Nyalakan / matikan maskot mata di pill. */
     fun setMascot(on: Boolean, animate: Boolean = true) {
         mascotOn = on

@@ -53,7 +53,7 @@
             android:exported="false"
             android:launchMode="singleTask"
             android:taskAffinity=""
-            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:theme="@style/ChatTheme"
             android:windowSoftInputMode="stateHidden|adjustResize" />
 
         <activity

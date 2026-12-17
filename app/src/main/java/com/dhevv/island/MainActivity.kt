@@ -695,7 +695,8 @@ class MainActivity : Activity() {
         hero.addView(hc, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(14f) })
         card.addView(hero)
         card.addView(Ui.pill(this, "💬  Ngobrol sekarang", true) {
-            startActivity(Intent(this, ChatActivity::class.java))
+            val o = Island.overlay
+            if (o != null) o.openChat(null) else startActivity(Intent(this, ChatActivity::class.java))
         }, Ui.lp().apply { setMargins(dp(16f), 0, dp(16f), dp(14f)) })
         card.addView(Ui.divider(this, 16f))
 

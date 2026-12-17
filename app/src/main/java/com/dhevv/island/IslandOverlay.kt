@@ -700,15 +700,52 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
     fun openChat(seed: String?) {
         val i = Intent(ctx, ChatActivity::class.java)
         if (seed != null) i.putExtra(ChatActivity.EXTRA_SEED, seed)
-        launch(i)
-        if (temp != null) collapse()
+        // island tetap tampil sampai layar obrolan siap mengambil alih bentuknya
+        handler.removeCallbacks(collapseRunnable)
+        if (temp != null) handler.postDelayed(collapseRunnable, 3000L) // cadangan kalau layar obrolan gagal dibuka
+        try {
+            ctx.startActivity(
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                android.app.ActivityOptions.makeCustomAnimation(ctx, 0, 0).toBundle(),
+            )
+        } catch (_: Exception) {
+            launch(i)
+        }
+    }
+
+    private var chatOpen = false
+
+    /** Bentuk island saat ini (layar obrolan mulai tumbuh dari sini). */
+    fun shapeNow(): FloatArray = view.shapeNow()
+
+    /** Bentuk island setelah obrolan ditutup (layar obrolan menyusut ke sini). */
+    fun restShape(): FloatArray = view.restShape()
+
+    fun speedFactor(): Float = view.speedFactor()
+
+    /**
+     * Serah terima dengan layar obrolan. on = island disembunyikan seketika (kotak obrolan yang
+     * bentuknya sama persis menggantikan), off = island muncul lagi seketika di bentuk istirahatnya.
+     */
+    fun chatHandoff(on: Boolean) {
+        if (chatOpen == on) return
+        chatOpen = on
+        if (on) {
+            view.setHandoff(true)
+            if (temp != null) collapse()
+            setBlur(false)
+        } else {
+            view.setHandoff(false)
+        }
+        val t = temp
+        updateTouch(if (t != null) Mode.EXPANDED else if (top() != null) Mode.COMPACT else Mode.IDLE, t ?: top())
     }
 
     /** Ekspresi maskot (dipakai layar obrolan). */
     fun mascotMood(mood: Int, ms: Long = 2200L) = view.mascotMood(mood, ms)
 
     private fun canBuddyTalk(): Boolean {
-        if (!attached || hiddenState || temp != null || extras.holding) return false
+        if (!attached || hiddenState || chatOpen || temp != null || extras.holding) return false
         val t = top()
         return t == null || (t.kind != Kind.CALL && t.id != REC_ID && t.kind != Kind.NAV)
     }
@@ -899,7 +936,7 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
 
     private fun updateTouch(mode: Mode, c: IslandContent?) {
         if (!attached) return
-        val hidden = (mode == Mode.IDLE && !view.idleVisible()) || (hiddenState && !(mode == Mode.EXPANDED && c?.kind == Kind.CALL))
+        val hidden = chatOpen || (mode == Mode.IDLE && !view.idleVisible()) || (hiddenState && !(mode == Mode.EXPANDED && c?.kind == Kind.CALL))
         val m = dp(6f)
         val w = if (hidden) 1 else (view.targetW(mode, c) + m * 2).toInt()
         val h = if (hidden) 1 else (view.targetH(mode, c) + m).toInt()
@@ -924,7 +961,7 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
     private fun setBlur(on: Boolean) {
         if (!attached) return
         val strength = Prefs.int(ctx, Prefs.BLUR).coerceIn(0, 100)
-        val want = on && strength > 0 && Build.VERSION.SDK_INT >= 31 && blurSupported()
+        val want = !chatOpen && on && strength > 0 && Build.VERSION.SDK_INT >= 31 && blurSupported()
         if (want == blurOn) return
         blurOn = want
         val flags = WindowManager.LayoutParams.FLAG_BLUR_BEHIND or WindowManager.LayoutParams.FLAG_DIM_BEHIND

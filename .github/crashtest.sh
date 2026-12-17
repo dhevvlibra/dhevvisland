@@ -33,6 +33,7 @@ tapattr text "Fitur"; sleep 3
 texts 3 | tail -1
 tapattr content-desc "Mode hyperaktif"; sleep 7
 tapattr text "Ngobrol sekarang"; sleep 4
+adb exec-out screencap -p > shot_chat.png
 echo "--- layar obrolan:"; texts 20 | grep -v "Dhev Island\|Beranda\|Tampilan\|Lainnya"
 adb shell input text "halo"
 tapattr text "↑"; sleep 3
