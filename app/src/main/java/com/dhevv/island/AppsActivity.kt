@@ -41,7 +41,6 @@ class AppsActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Ui.load(this)
-        Ui.applyBars(this)
         favMode = intent.getBooleanExtra(EXTRA_FAV, false)
         hideMode = !favMode && intent.getBooleanExtra(EXTRA_HIDE, false)
 
@@ -100,6 +99,7 @@ class AppsActivity : Activity() {
         val w = minOf(dp(760f), resources.displayMetrics.widthPixels)
         scroll.addView(root, FrameLayout.LayoutParams(w, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL))
         setContentView(scroll)
+        Ui.applyBars(this)
 
         search.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}

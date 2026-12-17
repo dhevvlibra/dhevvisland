@@ -45,12 +45,16 @@ object Ui {
     /** Warna status bar & navigasi + ikon gelap/terang. */
     fun applyBars(a: android.app.Activity, color: Int = BG, lightIcons: Boolean = !dark) {
         val w = a.window
+        w.decorView // pastikan jendela sudah siap sebelum mengatur status bar
         w.statusBarColor = color
         w.navigationBarColor = color
         if (android.os.Build.VERSION.SDK_INT >= 30) {
             val mask = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
                 android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
-            w.insetsController?.setSystemBarsAppearance(if (lightIcons) mask else 0, mask)
+            try {
+                w.insetsController?.setSystemBarsAppearance(if (lightIcons) mask else 0, mask)
+            } catch (_: Exception) {
+            }
         } else {
             @Suppress("DEPRECATION")
             val f = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR

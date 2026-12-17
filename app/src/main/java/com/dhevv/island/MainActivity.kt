@@ -94,12 +94,12 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Ui.load(this)
-        Ui.applyBars(this)
         host = FrameLayout(this)
         val sc = buildScreen()
         host.addView(sc, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         scroll = sc
         setContentView(host)
+        Ui.applyBars(this)
         refreshHeader()
     }
 
