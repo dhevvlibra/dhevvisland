@@ -56,11 +56,12 @@ class ChatPanel(private val ctx: Context, private val host: IslandOverlay) {
     private lateinit var shape: IslandShape
     private lateinit var content: LinearLayout
     private lateinit var list: LinearLayout
-    private lateinit var scroll: MaxScroll
+    /** Gelembung yang sedang tampil (maks. 2: pesan terakhir kamu + jawaban terakhir). */
+    private val shown = ArrayList<View>()
     private lateinit var input: EditText
     private lateinit var status: TextView
     private lateinit var eyes: EyesAvatar
-    private lateinit var mic: TextView
+    private lateinit var mic: GlassIcon
     private lateinit var sendBtn: TextView
     private lateinit var dim: View
     private var typing: View? = null
@@ -121,7 +122,7 @@ class ChatPanel(private val ctx: Context, private val host: IslandOverlay) {
         r.addOnLayoutChangeListener { _, _, t, _, b, _, ot, _, ob -> if (b - t != ob - ot) applyMaxHeight() }
 
         setStatus()
-        for (m in Ai.history) if (m.role != "system") addBubble(m.role == "user", m.text, animate = false)
+        for (m in Ai.history.filter { it.role != "system" }.takeLast(MAX_SHOWN)) addBubble(m.role == "user", m.text, animate = false)
         if (seed != null) addSeed(seed, animate = false)
         if (!Ai.hasKey(ctx)) {
             addBubble(false, "Haii dap! Aku belum bisa ngobrol karena API key Groq belum diisi 🥺 Isi dulu di Dhev Island → Fitur → Teman AI ya.", animate = false)
@@ -189,8 +190,6 @@ class ChatPanel(private val ctx: Context, private val host: IslandOverlay) {
         val rh = if (r.height > 0) r.height else ctx.resources.displayMetrics.heightPixels
         val avail = rh - topPx - imeBottom - dp(16f)
         shape.maxH = avail
-        scroll.maxH = min((ctx.resources.displayMetrics.heightPixels * 0.5f).toInt(), avail - dp(150f)).coerceAtLeast(dp(90f))
-        scroll.requestLayout()
         shape.requestLayout()
         scrollEnd()
     }
@@ -223,11 +222,15 @@ class ChatPanel(private val ctx: Context, private val host: IslandOverlay) {
         status = label("", 12.5f, Color.rgb(152, 152, 160), false)
         titles.addView(status)
         head.addView(titles, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(12f) })
-        head.addView(circle("🧹", false) {
-            Ai.history.clear()
-            list.removeAllViews()
-            addBubble(false, "Oke, obrolan dihapus! Mulai dari awal yuk ✨", animate = true)
-        }, LinearLayout.LayoutParams(dp(36f), dp(36f)))
+        head.addView(GlassIcon(ctx, GlassIcon.BROOM).apply {
+            contentDescription = "Hapus obrolan"
+            setOnClickListener {
+                Ai.history.clear()
+                for (v in shown.toList()) blurOut(v)
+                shown.clear()
+                addBubble(false, "Oke, obrolan dihapus! Mulai dari awal yuk ✨", animate = true)
+            }
+        }, LinearLayout.LayoutParams(dp(38f), dp(38f)))
         head.addView(circle("✕", false) { close() }, LinearLayout.LayoutParams(dp(36f), dp(36f)).apply { marginStart = dp(8f) })
         c.addView(head)
 
@@ -235,12 +238,7 @@ class ChatPanel(private val ctx: Context, private val host: IslandOverlay) {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(14f), dp(2f), dp(14f), dp(8f))
         }
-        scroll = MaxScroll(ctx, (ctx.resources.displayMetrics.heightPixels * 0.42f).toInt()).apply {
-            isVerticalScrollBarEnabled = false
-            overScrollMode = View.OVER_SCROLL_NEVER
-            addView(list)
-        }
-        c.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        c.addView(list, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
         val row = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -267,8 +265,11 @@ class ChatPanel(private val ctx: Context, private val host: IslandOverlay) {
             }
         }
         row.addView(input, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        mic = circle("🎤", false) { toggleListen() }
-        row.addView(mic, LinearLayout.LayoutParams(dp(42f), dp(42f)).apply { marginStart = dp(8f) })
+        mic = GlassIcon(ctx, GlassIcon.MIC).apply {
+            contentDescription = "Ngomong"
+            setOnClickListener { toggleListen() }
+        }
+        row.addView(mic, LinearLayout.LayoutParams(dp(44f), dp(44f)).apply { marginStart = dp(8f) })
         sendBtn = circle("↑", true) { send() }
         row.addView(sendBtn, LinearLayout.LayoutParams(dp(42f), dp(42f)).apply { marginStart = dp(8f) })
         c.addView(row)
@@ -314,7 +315,7 @@ class ChatPanel(private val ctx: Context, private val host: IslandOverlay) {
             eyes.thinking(false)
             setStatus()
             if (reply != null) {
-                addBubble(false, reply, animate = true, typewriter = true)
+                addBubble(false, reply, animate = true)
                 eyes.mood(1, 2600L)
                 speak(reply)
             } else {
@@ -405,13 +406,12 @@ class ChatPanel(private val ctx: Context, private val host: IslandOverlay) {
         Island.aiListening = true
         listening = true
         hideKeyboard()
-        mic.background = Ui.rounded(ctx, Color.rgb(255, 69, 58), 22f)
         eyes.mood(2, 1200L)
-        micAnim = ValueAnimator.ofFloat(0.6f, 1f).apply {
-            duration = 600L
+        micAnim = ValueAnimator.ofFloat(0.65f, 1f).apply {
+            duration = 650L
             repeatMode = ValueAnimator.REVERSE
             repeatCount = ValueAnimator.INFINITE
-            addUpdateListener { mic.alpha = it.animatedValue as Float }
+            addUpdateListener { mic.active = it.animatedValue as Float }
             start()
         }
         try {
@@ -426,49 +426,111 @@ class ChatPanel(private val ctx: Context, private val host: IslandOverlay) {
         micAnim?.cancel()
         micAnim = null
         if (root == null) return
-        mic.alpha = 1f
         mic.scaleX = 1f
         mic.scaleY = 1f
-        mic.background = android.graphics.drawable.RippleDrawable(
-            android.content.res.ColorStateList.valueOf(Color.argb(60, 255, 255, 255)),
-            Ui.rounded(ctx, Color.rgb(38, 38, 42), 22f), null,
-        )
+        ValueAnimator.ofFloat(mic.active, 0f).apply {
+            duration = 220L
+            addUpdateListener { mic.active = it.animatedValue as Float }
+            start()
+        }
         setStatus()
         h.postDelayed({ Island.aiListening = false }, 1500L)
     }
 
     // ------------------------------------------------------------------ gelembung
 
-    private fun addBubble(me: Boolean, text: String, animate: Boolean, typewriter: Boolean = false) {
-        val tv = label(if (typewriter) "" else text, 15f, if (me) Color.BLACK else Color.WHITE, false).apply {
+    private fun addBubble(me: Boolean, text: String, animate: Boolean) {
+        val tv = label(text, 15f, if (me) Color.BLACK else Color.WHITE, false).apply {
             background = Ui.rounded(ctx, if (me) Color.WHITE else Color.rgb(38, 38, 42), 18f)
             setPadding(dp(14f), dp(9f), dp(14f), dp(9f))
-            maxWidth = (shape.targetW * 0.78f).toInt()
+            maxWidth = (shape.targetW * 0.8f).toInt()
+            if (me) {
+                // pesanmu cukup ringkas: maksimal 2 baris
+                maxLines = 2
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            } else {
+                // jawaban maksimal 4 baris; kalau lebih, geser di dalam gelembung (tidak memanjang ke bawah)
+                maxLines = 4
+                movementMethod = android.text.method.ScrollingMovementMethod()
+                isVerticalFadingEdgeEnabled = true
+                setFadingEdgeLength(dp(14f))
+            }
         }
         val wrap = LinearLayout(ctx).apply {
             gravity = if (me) Gravity.END else Gravity.START
             addView(tv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
-        list.addView(wrap, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+        push(wrap, animate)
+    }
+
+    /** Masukkan gelembung baru; gelembung paling lama keluar dengan blur supaya yang tampil tetap 2. */
+    private fun push(v: View, animate: Boolean) {
+        list.addView(v, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             topMargin = dp(6f)
         })
-        if (animate) {
-            wrap.alpha = 0f
-            wrap.translationY = dp(10f).toFloat()
-            wrap.animate().alpha(1f).translationY(0f).setDuration(240L).setInterpolator(PathInterpolator(0.2f, 0.9f, 0.3f, 1f)).start()
+        shown.add(v)
+        while (shown.size > MAX_SHOWN) {
+            val old = shown.removeAt(0)
+            if (animate) blurOut(old) else list.removeView(old)
         }
-        if (typewriter) {
-            val dur = (text.length * 16L).coerceIn(250L, 1400L)
-            ValueAnimator.ofInt(0, text.length).apply {
-                duration = dur
-                addUpdateListener {
-                    tv.text = text.substring(0, it.animatedValue as Int)
-                    scrollEnd()
-                }
-                start()
+        if (animate) blurIn(v)
+    }
+
+    private fun setBlur(v: View, r: Float) {
+        if (Build.VERSION.SDK_INT < 31) return
+        v.setRenderEffect(if (r < 0.5f) null else android.graphics.RenderEffect.createBlurEffect(r, r, Shader.TileMode.DECAL))
+    }
+
+    /** Muncul: dari buram + transparan + sedikit di bawah, jadi tajam. */
+    private fun blurIn(v: View) {
+        v.alpha = 0f
+        v.translationY = dp(12f).toFloat()
+        v.scaleX = 0.97f
+        v.scaleY = 0.97f
+        setBlur(v, 26f)
+        ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 420L
+            startDelay = 60L
+            interpolator = PathInterpolator(0.2f, 0.8f, 0.25f, 1f)
+            addUpdateListener {
+                val p = it.animatedValue as Float
+                v.alpha = min(1f, p * 1.4f)
+                v.translationY = dp(12f) * (1f - p)
+                v.scaleX = 0.97f + 0.03f * p
+                v.scaleY = v.scaleX
+                setBlur(v, 26f * (1f - p))
             }
+            start()
         }
-        scrollEnd()
+    }
+
+    /** Keluar: makin buram, memudar, naik sedikit, lalu tempatnya menutup halus. */
+    private fun blurOut(v: View) {
+        val startH = v.height
+        val lp = v.layoutParams as? ViewGroup.MarginLayoutParams
+        val startM = lp?.topMargin ?: 0
+        ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 380L
+            interpolator = PathInterpolator(0.4f, 0f, 0.2f, 1f)
+            addUpdateListener {
+                val p = it.animatedValue as Float
+                v.alpha = 1f - p
+                v.translationY = -dp(8f) * p
+                setBlur(v, 24f * p)
+                val k = ((p - 0.3f) / 0.7f).coerceIn(0f, 1f)
+                if (startH > 0 && lp != null) {
+                    lp.height = (startH * (1f - k)).roundToInt()
+                    lp.topMargin = (startM * (1f - k)).roundToInt()
+                    v.layoutParams = lp
+                }
+            }
+            addListener(object : android.animation.AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: android.animation.Animator) {
+                    list.removeView(v)
+                }
+            })
+            start()
+        }
     }
 
     private fun showTyping() {
@@ -477,10 +539,8 @@ class ChatPanel(private val ctx: Context, private val host: IslandOverlay) {
             setPadding(dp(16f), dp(8f), dp(16f), dp(8f))
         }
         val wrap = LinearLayout(ctx).apply { addView(tv) }
-        list.addView(wrap, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            topMargin = dp(6f)
-        })
         typing = wrap
+        push(wrap, animate = true)
         typingAnim = ValueAnimator.ofFloat(0f, 3f).apply {
             duration = 900L
             repeatCount = ValueAnimator.INFINITE
@@ -490,20 +550,20 @@ class ChatPanel(private val ctx: Context, private val host: IslandOverlay) {
             }
             start()
         }
-        scrollEnd()
     }
 
+    /** Indikator mengetik keluar dengan blur, digantikan jawaban. */
     private fun hideTyping() {
         typingAnim?.cancel()
         typingAnim = null
-        typing?.let { list.removeView(it) }
+        typing?.let {
+            shown.remove(it)
+            blurOut(it)
+        }
         typing = null
     }
 
-    private fun scrollEnd() {
-        if (root == null) return
-        scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
-    }
+    private fun scrollEnd() {}
 
     private fun label(s: String, sp: Float, color: Int, bold: Boolean): TextView = TextView(ctx).apply {
         text = s
@@ -861,4 +921,126 @@ class ChatPanel(private val ctx: Context, private val host: IslandOverlay) {
         }
     }
 
+
+    /**
+     * Tombol kaca persegi membulat dengan ikon garis putih (mic / sapu), sesuai desain:
+     * isi gelap bergradasi, pinggiran putih tipis yang lebih terang di atas & bawah.
+     * active = 0..1 warna merah saat mic sedang mendengarkan.
+     */
+    private class GlassIcon(c: Context, private val kind: Int) : View(c) {
+        var active = 0f
+            set(v) {
+                field = v
+                invalidate()
+            }
+        private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val red = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+        private val ic = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            color = Color.WHITE
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+        private val rr = RectF()
+        private val p = Path()
+        private var sizeFor = -1
+        private var press = 1f
+        private var pressAnim: ValueAnimator? = null
+
+        init {
+            isClickable = true
+        }
+
+        override fun setPressed(pressed: Boolean) {
+            super.setPressed(pressed)
+            pressAnim?.cancel()
+            pressAnim = ValueAnimator.ofFloat(press, if (pressed) 0.9f else 1f).apply {
+                duration = if (pressed) 90L else 220L
+                interpolator = PathInterpolator(0.3f, 0f, 0.2f, 1.3f)
+                addUpdateListener {
+                    press = it.animatedValue as Float
+                    invalidate()
+                }
+                start()
+            }
+        }
+
+        private fun shaders(s: Float) {
+            if (sizeFor == s.toInt()) return
+            sizeFor = s.toInt()
+            fill.shader = LinearGradient(
+                0f, 0f, 0f, s, intArrayOf(Color.rgb(52, 52, 56), Color.rgb(24, 24, 27), Color.rgb(12, 12, 14)),
+                floatArrayOf(0f, 0.5f, 1f), Shader.TileMode.CLAMP,
+            )
+            red.shader = LinearGradient(
+                0f, 0f, 0f, s, intArrayOf(Color.rgb(255, 96, 86), Color.rgb(214, 40, 32), Color.rgb(150, 20, 16)),
+                floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP,
+            )
+            rim.shader = LinearGradient(
+                0f, 0f, 0f, s, intArrayOf(Color.argb(150, 255, 255, 255), Color.argb(30, 255, 255, 255), Color.argb(95, 255, 255, 255)),
+                floatArrayOf(0f, 0.5f, 1f), Shader.TileMode.CLAMP,
+            )
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            val s = min(width, height).toFloat()
+            shaders(s)
+            canvas.save()
+            canvas.translate((width - s) / 2f, (height - s) / 2f)
+            canvas.scale(press, press, s / 2f, s / 2f)
+            val r = s * 0.3f
+            rr.set(0f, 0f, s, s)
+            canvas.drawRoundRect(rr, r, r, fill)
+            if (active > 0.01f) {
+                red.alpha = (255 * active.coerceIn(0f, 1f)).toInt()
+                canvas.drawRoundRect(rr, r, r, red)
+            }
+            rim.strokeWidth = max(1f, s * 0.028f)
+            val i = rim.strokeWidth / 2f
+            rr.inset(i, i)
+            canvas.drawRoundRect(rr, r - i, r - i, rim)
+
+            // ikon dalam grid 24 unit, ukuran ~55% tombol
+            val u = s * 0.56f / 24f
+            canvas.translate(s / 2f - 12f * u, s / 2f - 12f * u)
+            canvas.scale(u, u)
+            ic.strokeWidth = 1.7f
+            if (kind == MIC) {
+                rr.set(8.6f, 2.4f, 15.4f, 14.6f)
+                canvas.drawRoundRect(rr, 3.4f, 3.4f, ic)
+                p.reset()
+                p.arcTo(5.2f, 4.6f, 18.8f, 17.8f, 0f, 180f, true)
+                canvas.drawPath(p, ic)
+                canvas.drawLine(12f, 17.8f, 12f, 21f, ic)
+                canvas.drawLine(8.6f, 21f, 15.4f, 21f, ic)
+            } else {
+                canvas.rotate(35f, 12f, 12f)
+                canvas.drawLine(12f, 1.6f, 12f, 8.8f, ic) // gagang
+                rr.set(8.8f, 8.8f, 15.2f, 11.2f) // ikatan
+                canvas.drawRoundRect(rr, 0.9f, 0.9f, ic)
+                p.reset() // sabut mengembang
+                p.moveTo(9.0f, 11.2f)
+                p.lineTo(15.0f, 11.2f)
+                p.cubicTo(15.6f, 14.6f, 16.6f, 17.8f, 17.8f, 20.6f)
+                p.quadTo(12f, 22.4f, 6.2f, 20.6f)
+                p.cubicTo(7.4f, 17.8f, 8.4f, 14.6f, 9.0f, 11.2f)
+                p.close()
+                canvas.drawPath(p, ic)
+                canvas.drawLine(10.4f, 15.4f, 9.4f, 19.6f, ic)
+                canvas.drawLine(12f, 15.4f, 12f, 20.2f, ic)
+                canvas.drawLine(13.6f, 15.4f, 14.6f, 19.6f, ic)
+            }
+            canvas.restore()
+        }
+
+        companion object {
+            const val MIC = 0
+            const val BROOM = 1
+        }
+    }
+
+    companion object {
+        const val MAX_SHOWN = 2
+    }
 }
