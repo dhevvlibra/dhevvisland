@@ -32,6 +32,7 @@ import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Toast
@@ -57,7 +58,7 @@ class MainActivity : Activity() {
     private var previewToken = 0
     private var diagList: LinearLayout? = null
     private var silentDemo = false
-    private val longNames = listOf("Tidak", "Screenshot", "Senter", "Kunci", "Panel", "Senyap")
+    private val longNames = listOf("Tidak", "Screenshot", "Senter", "Kunci", "Panel", "Senyap", "AI")
     private lateinit var host: FrameLayout
     private var scroll: ScrollView? = null
     private var toggle: ThemeToggle? = null
@@ -94,6 +95,7 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Ui.load(this)
+        tab = intent.getIntExtra(EXTRA_TAB, 0).coerceIn(0, 3)
         host = FrameLayout(this)
         val sc = buildScreen()
         host.addView(sc, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
@@ -269,6 +271,7 @@ class MainActivity : Activity() {
             }
         }
         preview = iv
+        if (Prefs.bool(this, Prefs.AI_HYPER, false)) iv.setMascot(true, animate = false)
         card.addView(stage, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(250f)).apply {
             setMargins(dp(8f), dp(6f), dp(8f), 0)
         })
@@ -401,6 +404,7 @@ class MainActivity : Activity() {
     )
 
     private fun buildFeatures() {
+        buildAiCard()
         val features = listOf(
             Feature(
                 "🔔", Ui.RED, "Notifikasi", "Semua aplikasi, dengan foto pengirim, tombol aksi, dan balas langsung.",
@@ -569,7 +573,7 @@ class MainActivity : Activity() {
                 })
                 box.addView(Ui.divider(this, 16f))
                 box.addView(Ui.text(this, "Tekan lama island", 15.5f, Ui.TEXT, true).apply { setPadding(dp(16f), dp(12f), dp(16f), dp(8f)) })
-                box.addView(Ui.segmented(this, longNames, Prefs.int(this, Prefs.LONG_ACTION).coerceIn(0, 5)) {
+                box.addView(Ui.segmented(this, longNames, Prefs.int(this, Prefs.LONG_ACTION).coerceIn(0, 6)) {
                     Prefs.setInt(this, Prefs.LONG_ACTION, it)
                 }, Ui.lp().apply { setMargins(dp(16f), 0, dp(16f), dp(10f)) })
                 box.addView(Ui.divider(this, 16f))
@@ -577,10 +581,10 @@ class MainActivity : Activity() {
                 box.addView(Ui.text(this, "Berlaku saat island diam atau compact. Kalau dipakai, ketukan biasa sedikit tertunda supaya bisa membedakan ketuk dua kali.", 12.5f, Ui.TEXT3).apply {
                     setPadding(dp(16f), 0, dp(16f), dp(8f))
                 })
-                box.addView(Ui.segmented(this, listOf("Tidak", "Senter", "Musik", "Screenshot", "Kunci", "Favorit", "Senyap"), Prefs.int(this, Prefs.DOUBLE_ACTION).coerceIn(0, 6)) {
+                box.addView(Ui.segmented(this, listOf("Tidak", "Senter", "Musik", "Screenshot", "Kunci", "Favorit", "Senyap", "AI"), Prefs.int(this, Prefs.DOUBLE_ACTION).coerceIn(0, 7)) {
                     Prefs.setInt(this, Prefs.DOUBLE_ACTION, it)
                 }, Ui.lp().apply { setMargins(dp(16f), 0, dp(16f), dp(10f)) })
-                box.addView(Ui.text(this, "Senyap = ganti cepat antara senyap dan dering. Di HyperOS mungkin diminta izin Jangan Ganggu sekali.", 12.5f, Ui.TEXT3).apply {
+                box.addView(Ui.text(this, "Senyap = ganti cepat antara senyap dan dering (di HyperOS mungkin diminta izin Jangan Ganggu sekali). AI = buka obrolan dengan teman AI.", 12.5f, Ui.TEXT3).apply {
                     setPadding(dp(16f), 0, dp(16f), dp(10f))
                 })
                 box.addView(Ui.divider(this, 16f))
@@ -672,6 +676,176 @@ class MainActivity : Activity() {
             preview?.applyPrefs()
         }
         return Ui.row(this, null, 0, title, desc, sw)
+    }
+
+    // -------------------------------------------------------------------- teman AI
+
+    private fun buildAiCard() {
+        page.addView(Ui.section(this, "Teman AI"))
+        val card = Ui.card(this)
+
+        val hero = Ui.hbox(this)
+        hero.setPadding(dp(16f), dp(14f), dp(16f), dp(12f))
+        hero.addView(ImageView(this).apply { setImageBitmap(Ai.makeAvatar(dp(52f))) }, LinearLayout.LayoutParams(dp(52f), dp(52f)))
+        val hc = Ui.vbox(this)
+        hc.addView(Ui.text(this, Ai.name(this), 19f, Ui.TEXT, true))
+        hc.addView(Ui.text(this, "Maskot AI hyperaktif yang tinggal di island. Pakai Groq, langsung dari aplikasi, tanpa Termux.", 13f, Ui.TEXT2).apply {
+            setPadding(0, dp(2f), 0, 0)
+        })
+        hero.addView(hc, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(14f) })
+        card.addView(hero)
+        card.addView(Ui.pill(this, "💬  Ngobrol sekarang", true) {
+            startActivity(Intent(this, ChatActivity::class.java))
+        }, Ui.lp().apply { setMargins(dp(16f), 0, dp(16f), dp(14f)) })
+        card.addView(Ui.divider(this, 16f))
+
+        // --- mode hyperaktif
+        val sub = Ui.vbox(this)
+        val hyper = IosSwitch(this).apply { contentDescription = "Mode hyperaktif" }
+        hyper.setChecked(Prefs.bool(this, Prefs.AI_HYPER, false), false)
+        sub.visibility = if (hyper.checked) View.VISIBLE else View.GONE
+        hyper.onChange = { on ->
+            val o = Island.overlay
+            if (o != null) o.setHyper(on) else Prefs.setBool(this, Prefs.AI_HYPER, on)
+            preview?.let { if (on) it.mascotWake() else it.mascotSleep() }
+            sub.visibility = if (on) View.VISIBLE else View.GONE
+            if (o == null) toast(if (on) "Nyalakan island dulu supaya ${Ai.name(this)} bisa nyapa" else "Mode hyperaktif dimatikan")
+        }
+        card.addView(Ui.row(
+            this, "⚡", Ui.ORANGE, "Mode hyperaktif",
+            "${Ai.name(this)} muncul sebagai sepasang mata di island, nyapa, lalu nyeletuk sendiri: komentarin lagu, ingetin baterai, " +
+                "heboh pas kamu main game, nyapa pagi, atau iseng saat sepi. Dinyalakan = say hi, dimatikan = say goodbye.",
+            hyper,
+        ))
+        sub.addView(Ui.divider(this, 16f))
+        sub.addView(Ui.text(this, "Seberapa hyperaktif", 15.5f, Ui.TEXT, true).apply { setPadding(dp(16f), dp(12f), dp(16f), dp(2f)) })
+        val lvDesc = Ui.text(this, "", 12.5f, Ui.TEXT3).apply { setPadding(dp(16f), 0, dp(16f), dp(8f)) }
+        val lvTexts = listOf(
+            "Kalem: jarang nyeletuk, paling sering tiap ~25 menit.",
+            "Normal: nyeletuk sesekali, paling sering tiap ~9 menit.",
+            "Heboh: rame banget, bisa tiap ~3 menit. Lebih cepat menghabiskan jatah AI.",
+        )
+        lvDesc.text = lvTexts[Prefs.int(this, Prefs.AI_LEVEL).coerceIn(0, 2)]
+        sub.addView(lvDesc)
+        sub.addView(Ui.segmented(this, listOf("Kalem", "Normal", "Heboh"), Prefs.int(this, Prefs.AI_LEVEL).coerceIn(0, 2)) {
+            Prefs.setInt(this, Prefs.AI_LEVEL, it)
+            lvDesc.text = lvTexts[it]
+        }, Ui.lp().apply { setMargins(dp(16f), 0, dp(16f), dp(12f)) })
+        sub.addView(Ui.divider(this, 16f))
+        sub.addView(toggleRow("Jam tenang", "Diam dari jam 22.00 sampai 06.00, kecuali baterai kritis.", Prefs.AI_QUIET, true))
+        sub.addView(Ui.divider(this, 16f))
+        sub.addView(toggleRow("Kirim judul lagu ke AI", "Supaya komentarnya nyambung. Isi notifikasi tidak pernah dikirim. Kalau mati, pakai kalimat bawaan.", Prefs.AI_SHARE, true))
+        card.addView(sub)
+        card.addView(Ui.divider(this, 16f))
+
+        // --- koneksi Groq
+        val keyVal = Ui.valueText(this, maskKey())
+        card.addView(Ui.row(this, "🔑", Ui.PURPLE, "API key Groq", "Gratis. Buat di console.groq.com → API Keys, lalu tempel di sini.", keyVal) {
+            keyDialog { keyVal.text = maskKey() }
+        })
+        card.addView(Ui.divider(this, 16f))
+        card.addView(Ui.text(this, "Model utama", 15.5f, Ui.TEXT, true).apply { setPadding(dp(16f), dp(12f), dp(16f), dp(2f)) })
+        card.addView(Ui.text(this, "Jatah gratis Groq dihitung per model per hari. Kalau jatah model ini habis, otomatis pindah ke model lain.", 12.5f, Ui.TEXT3).apply {
+            setPadding(dp(16f), 0, dp(16f), dp(8f))
+        })
+        card.addView(Ui.segmented(this, Ai.MODEL_NAMES, Prefs.int(this, Prefs.AI_MODEL).coerceIn(0, 2)) {
+            Prefs.setInt(this, Prefs.AI_MODEL, it)
+        }, Ui.lp().apply { setMargins(dp(16f), 0, dp(16f), dp(12f)) })
+        card.addView(Ui.divider(this, 16f))
+        val quota = Ui.valueText(this, Ai.quotaText(this))
+        card.addView(Ui.row(this, null, 0, "Sisa jatah hari ini", "Angka dari Groq, diperbarui setiap kali AI dipakai. ? = belum diketahui.", null))
+        card.addView(quota.apply { setPadding(dp(16f), 0, dp(16f), dp(12f)) })
+        card.addView(Ui.divider(this, 16f))
+        val testOut = Ui.text(this, "", 13f, Ui.TEXT2).apply {
+            setPadding(dp(16f), 0, dp(16f), 0)
+            visibility = View.GONE
+        }
+        val testBtn = Ui.pill(this, "Tes koneksi") {}
+        testBtn.setOnClickListener {
+            if (!Ai.hasKey(this)) {
+                toast("Isi API key Groq dulu")
+                return@setOnClickListener
+            }
+            testBtn.text = "Menghubungi…"
+            Ai.test(this) { ok, msg ->
+                testBtn.text = "Tes koneksi"
+                testOut.visibility = View.VISIBLE
+                testOut.setTextColor(if (ok) Ui.GREEN else Ui.RED)
+                testOut.text = msg
+                quota.text = Ai.quotaText(this)
+            }
+        }
+        card.addView(testBtn, Ui.lp().apply { setMargins(dp(16f), dp(12f), dp(16f), dp(8f)) })
+        card.addView(testOut, Ui.lp().apply { bottomMargin = dp(12f) })
+        card.addView(Ui.divider(this, 16f))
+        card.addView(toggleRow("Bacakan jawaban", "Jawaban di layar obrolan dibacakan dengan suara (TTS bahasa Indonesia).", Prefs.AI_TTS, false))
+        card.addView(Ui.divider(this, 16f))
+        val nameVal = Ui.valueText(this, Ai.name(this))
+        card.addView(Ui.row(this, null, 0, "Nama teman AI", "Nama yang dipakai saat nyapa dan ngobrol.", nameVal) {
+            nameDialog { nameVal.text = Ai.name(this) }
+        })
+        card.addView(Ui.text(this, "Cara pakai: ketuk celetukan di island untuk membalas, atau atur Tekan lama / Ketuk dua kali → AI di kartu Panel. " +
+            "Pesan yang kamu ketik dikirim ke Groq untuk diproses, jadi jangan kirim data pribadi yang sensitif.", 12.5f, Ui.TEXT3).apply {
+            setPadding(dp(16f), dp(10f), dp(16f), dp(12f))
+        })
+        page.addView(card)
+    }
+
+    private fun maskKey(): String {
+        val k = Ai.key(this)
+        return if (k.isEmpty()) "Belum diisi" else "••••" + k.takeLast(4)
+    }
+
+    private fun keyDialog(done: () -> Unit) {
+        val input = EditText(this).apply {
+            hint = "gsk_…"
+            setText(Ai.key(this@MainActivity))
+            setTextColor(Ui.TEXT)
+            setHintTextColor(Ui.TEXT3)
+            isSingleLine = true
+        }
+        val wrap = FrameLayout(this).apply {
+            setPadding(dp(20f), dp(8f), dp(20f), 0)
+            addView(input)
+        }
+        AlertDialog.Builder(this, Ui.dialogTheme)
+            .setTitle("API key Groq")
+            .setMessage("Buat key gratis di console.groq.com → API Keys, salin, lalu tempel di sini. Key hanya disimpan di tablet ini.")
+            .setView(wrap)
+            .setNegativeButton("Batal", null)
+            .setNeutralButton("Buat key") { _, _ ->
+                try {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://console.groq.com/keys")))
+                } catch (_: Exception) {
+                    toast("Buka console.groq.com/keys di browser")
+                }
+            }
+            .setPositiveButton("Simpan") { _, _ ->
+                Prefs.setStr(this, Prefs.AI_KEY, input.text.toString().trim())
+                done()
+            }
+            .show()
+    }
+
+    private fun nameDialog(done: () -> Unit) {
+        val input = EditText(this).apply {
+            setText(Ai.name(this@MainActivity))
+            setTextColor(Ui.TEXT)
+            isSingleLine = true
+        }
+        val wrap = FrameLayout(this).apply {
+            setPadding(dp(20f), dp(8f), dp(20f), 0)
+            addView(input)
+        }
+        AlertDialog.Builder(this, Ui.dialogTheme)
+            .setTitle("Nama teman AI")
+            .setView(wrap)
+            .setNegativeButton("Batal", null)
+            .setPositiveButton("Simpan") { _, _ ->
+                Prefs.setStr(this, Prefs.AI_NAME, input.text.toString().trim().take(20))
+                done()
+            }
+            .show()
     }
 
     private fun linkRow(title: String, desc: String, action: () -> Unit): View =
@@ -1160,7 +1334,8 @@ class MainActivity : Activity() {
 
     private fun toast(t: String) = Toast.makeText(this, t, Toast.LENGTH_LONG).show()
 
-    private companion object {
-        const val REQ_CAL = 2
+    companion object {
+        private const val REQ_CAL = 2
+        const val EXTRA_TAB = "tab"
     }
 }

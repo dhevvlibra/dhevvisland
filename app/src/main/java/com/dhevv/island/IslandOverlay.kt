@@ -58,11 +58,21 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
     private val system = SystemWatcher(ctx, this)
     val extras = IslandExtras(ctx, this)
 
+    /** Mode hyperaktif: maskot yang nyeletuk sendiri. */
+    val buddy: Buddy by lazy {
+        Buddy(ctx, object : Buddy.Host {
+            override fun buddySay(text: String, mood: Int): Boolean = sayAi(text, mood)
+            override fun buddyCanTalk(): Boolean = canBuddyTalk()
+            override fun buddyView(): IslandView = view
+        })
+    }
+
     // ---- sembunyi otomatis
     private var fgPkg: String? = null
     private var fullscreen = false
     private var insetsWork = false
     private var hiddenState = false
+    private var songSeen = ""
     private val gameCache = HashMap<String, Boolean>()
 
     private var attached = false
@@ -180,6 +190,7 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
         } catch (_: Exception) {
         }
         showRest()
+        buddy.start()
         // listener notifikasi bisa tersambung lebih dulu dari island; tanpa ini musik yang sudah
         // diputar sebelum island menyala baru muncul saat lagu berganti
         handler.postDelayed({
@@ -202,6 +213,7 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
         attached = false
         system.stop()
         extras.stop()
+        buddy.stop()
         ringtone?.stop()
         try {
             cam.unregisterTorchCallback(torchCb)
@@ -270,6 +282,7 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
             return
         }
         showTemp(c, Prefs.int(ctx, Prefs.NOTIF_SEC).coerceIn(2, 15) * 1000L)
+        buddy.onNotif()
     }
 
     fun onIncomingCall(c: IslandContent) = showTemp(c, 30_000L)
@@ -326,9 +339,15 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
         }
         if (!c.playing) handler.postDelayed(mediaExpire, 20_000L)
         onLive(c)
+        if (c.playing && c.title != songSeen) {
+            songSeen = c.title
+            val t = c.title
+            val ar = c.text
+            handler.postDelayed({ buddy.onSong(t, ar) }, 2500L)
+        }
     }
 
-    fun onRecording(start: Long, expand: Boolean) = onLive(
+    fun onRecording(start: Long, expand: Boolean) = if (Island.aiListening) Unit else onLive(
         IslandContent(
             kind = Kind.TIMER, icon = null, glyph = "🎙", title = "Sedang merekam",
             text = "Mikrofon sedang dipakai aplikasi", key = REC_ID, accent = C_RED,
@@ -402,6 +421,7 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
         if (pkg == fgPkg) return
         fgPkg = pkg
         applyHide()
+        buddy.onApp(pkg)
     }
 
     private fun isGame(pkg: String): Boolean = gameCache.getOrPut(pkg) {
@@ -444,6 +464,7 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
                 if (fav != null) launchApp(fav) else Toast.makeText(ctx, "Belum ada aplikasi favorit", Toast.LENGTH_SHORT).show()
             }
             6 -> toggleSilent()
+            7 -> openChat(null)
         }
     }
 
@@ -668,6 +689,45 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
         }
         handler.removeCallbacks(musicFallback)
         handler.postDelayed(musicFallback, 1500L)
+    }
+
+    // ------------------------------------------------------------------ teman AI
+
+    /** Nyalakan / matikan mode hyperaktif (dengan sapaan / pamit). */
+    fun setHyper(on: Boolean) = buddy.setEnabled(on)
+
+    /** Buka obrolan. seed = celetukan yang sedang dibalas (jadi konteks). */
+    fun openChat(seed: String?) {
+        val i = Intent(ctx, ChatActivity::class.java)
+        if (seed != null) i.putExtra(ChatActivity.EXTRA_SEED, seed)
+        launch(i)
+        if (temp != null) collapse()
+    }
+
+    /** Ekspresi maskot (dipakai layar obrolan). */
+    fun mascotMood(mood: Int, ms: Long = 2200L) = view.mascotMood(mood, ms)
+
+    private fun canBuddyTalk(): Boolean {
+        if (!attached || hiddenState || temp != null || extras.holding) return false
+        val t = top()
+        return t == null || (t.kind != Kind.CALL && t.id != REC_ID && t.kind != Kind.NAV)
+    }
+
+    /** Tampilkan celetukan / ucapan teman AI di island. */
+    private fun sayAi(text: String, mood: Int): Boolean {
+        if (!attached || hiddenState) return false
+        val t = temp
+        if (t != null && (t.kind == Kind.CALL || t.kind == Kind.PANEL)) return false
+        val ms = (4500L + text.length * 35L).coerceAtMost(8000L)
+        val c = IslandContent(
+            kind = Kind.NOTIFICATION, icon = Ai.avatar(ctx), title = Ai.name(ctx), text = text,
+            key = AI_ID + SystemClock.uptimeMillis(), id = AI_ID, accent = Ai.PURPLE,
+            actions = listOf(IslandAction("Balas 💬") { openChat(text) }),
+            onOpen = { openChat(text) },
+        )
+        view.mascotMood(mood, ms + 2500L)
+        showTemp(c, ms)
+        return true
     }
 
     private fun launch(i: Intent) {
@@ -948,6 +1008,7 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
             3 -> if (canGlobal) (ctx as? AccessibilityService)?.performGlobalAction(AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN)
             4 -> openPanel()
             5 -> toggleSilent()
+            6 -> openChat(null)
             else -> {}
         }
     }
@@ -1027,6 +1088,7 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
         const val PANEL_ID = "panel"
         const val TIMER_ID = "dhev-timer"
         const val REC_ID = "recording"
+        const val AI_ID = "dhev-ai"
         const val PANEL_MS = 8000L
     }
 }

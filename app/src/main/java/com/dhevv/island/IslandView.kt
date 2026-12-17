@@ -269,6 +269,63 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
     private val btnS = Array(5) { Spring(0f, 420f, 36f, 0.002f) }   // 0 = belum aktif, 1 = aktif
     private val popS = Array(5) { Spring(1f, 700f, 18f, 0.0005f) }  // "pop" saat ditekan
     private val momentary = BooleanArray(5)
+    // ---- maskot mode hyperaktif: sepasang mata di pill saat island diam
+    private var mascotOn = false
+    private val mascS = Spring(0f, 240f, 26f, 0.003f)   // tampil / hilang
+    private val blinkS = Spring(1f, 1500f, 62f, 0.01f)  // 1 melek, 0 merem
+    private val lookS = Spring(0f, 200f, 21f, 0.003f)   // -1 lirik kiri .. 1 kanan
+    private val happyS = Spring(0f, 320f, 26f, 0.003f)  // mata senyum ^ ^
+    private val wowS = Spring(0f, 520f, 20f, 0.003f)    // kaget, mata membesar
+    private val sleepS = Spring(0f, 90f, 19f, 0.003f)   // menutup pelan (tidur)
+    private val eyePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val eyeLine = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    private val eyePath = Path()
+    private val eyeRect = RectF()
+    private val rnd = java.util.Random()
+    private val blinkOpen = Runnable {
+        blinkS.target = 1f
+        notifiedSettled = false
+        kick()
+    }
+    private val moodReset = Runnable {
+        happyS.target = 0f
+        wowS.target = 0f
+        notifiedSettled = false
+        kick()
+    }
+    private val lookBack = Runnable {
+        lookS.target = 0f
+        notifiedSettled = false
+        kick()
+    }
+    private val mascotTick = object : Runnable {
+        override fun run() {
+            if (!mascotOn) return
+            if (mode == Mode.IDLE && sleepS.target < 0.5f) {
+                val r = rnd.nextFloat()
+                when {
+                    r < 0.55f -> blink()
+                    r < 0.8f -> {
+                        lookS.target = if (rnd.nextBoolean()) -1f else 1f
+                        removeCallbacks(lookBack)
+                        postDelayed(lookBack, 700L + rnd.nextInt(700))
+                        notifiedSettled = false
+                        kick()
+                    }
+                    else -> {
+                        blink()
+                        postDelayed({ blink() }, 230L)
+                    }
+                }
+            }
+            postDelayed(this, 1800L + rnd.nextInt(3400))
+        }
+    }
+
     private val releaseMomentary = Runnable {
         for (i in 0 until 5) if (momentary[i]) {
             momentary[i] = false
@@ -616,6 +673,7 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
         if (!springsSettled()) return true
         if (wiggling()) return true
         if (shimmering()) return true
+        if (!mascS.isSettled || !blinkS.isSettled || !lookS.isSettled || !happyS.isSettled || !wowS.isSettled || !sleepS.isSettled) return true
         if (mode == Mode.EXPANDED && expC?.kind == Kind.PANEL) {
             for (i in 0 until 5) if (!btnS[i].isSettled || !popS[i].isSettled) return true
         }
@@ -666,6 +724,12 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
             btnS[i].step(dt)
             popS[i].step(dt)
         }
+        mascS.step(dt)
+        blinkS.step(dt)
+        lookS.step(dt)
+        happyS.step(dt)
+        wowS.step(dt)
+        sleepS.step(dt)
         phase += dt
         if (phase > 1000f) phase = 0f
 
@@ -682,6 +746,10 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        if (mascotOn) {
+            removeCallbacks(mascotTick)
+            postDelayed(mascotTick, 1600L)
+        }
         kick()
     }
 
@@ -690,6 +758,7 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
         removeCallbacks(secTick)
         removeCallbacks(longPress)
         removeCallbacks(pressFx)
+        removeCallbacks(mascotTick)
         scheduled = false
         super.onDetachedFromWindow()
     }
@@ -852,6 +921,13 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
                 drawExpanded(canvas, ec, cx, a)
                 canvas.restore()
             }
+        }
+        val ms = mascS.value
+        if (ms > 0.01f && cmpC == null) {
+            val gate = 1f - smooth(pillH * 1.08f, pillH * 1.7f, h)
+            val idleGate = if (expC == null) 1f else 1f - eS.value.coerceIn(0f, 1f)
+            val ma = ms.coerceIn(0f, 1f) * gate * idleGate * vis
+            if (ma > 0.01f) drawMascot(canvas, cx, h, ma)
         }
         canvas.restore()
     }
@@ -1513,6 +1589,94 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
     }
 
     /** Gembok: belum aktif = terkunci garis; aktif = terbuka dan terisi. Shackle terangkat & kaki kanan terlepas. */
+    /** Nyalakan / matikan maskot mata di pill. */
+    fun setMascot(on: Boolean, animate: Boolean = true) {
+        mascotOn = on
+        mascS.target = if (on) 1f else 0f
+        if (!animate) mascS.snap(mascS.target)
+        removeCallbacks(mascotTick)
+        if (on) postDelayed(mascotTick, 1600L)
+        notifiedSettled = false
+        kick()
+    }
+
+    /** Bangun dari tidur: mata membuka pelan lalu senyum. */
+    fun mascotWake() {
+        sleepS.snap(1f)
+        setMascot(true)
+        sleepS.target = 0f
+        postDelayed({ mascotMood(1, 1800L) }, 450L)
+    }
+
+    /** Mata menutup pelan (tidur), lalu maskot menghilang. */
+    fun mascotSleep(then: (() -> Unit)? = null) {
+        happyS.target = 0f
+        wowS.target = 0f
+        lookS.target = 0f
+        sleepS.target = 1f
+        notifiedSettled = false
+        kick()
+        postDelayed({
+            setMascot(false)
+            postDelayed({ sleepS.snap(0f) }, 900L)
+            then?.invoke()
+        }, 1500L)
+    }
+
+    /** Ekspresi sesaat: 1 senang, 2 kaget, 0 normal. */
+    fun mascotMood(mood: Int, ms: Long = 2200L) {
+        if (!mascotOn) return
+        happyS.target = if (mood == 1) 1f else 0f
+        wowS.target = if (mood == 2) 1f else 0f
+        removeCallbacks(moodReset)
+        if (mood != 0) postDelayed(moodReset, ms)
+        notifiedSettled = false
+        kick()
+    }
+
+    private fun blink() {
+        blinkS.target = 0f
+        removeCallbacks(blinkOpen)
+        postDelayed(blinkOpen, 95L)
+        notifiedSettled = false
+        kick()
+    }
+
+    /** Gambar mata maskot di tengah pill. */
+    private fun drawMascot(canvas: Canvas, cx: Float, h: Float, a: Float) {
+        val eh0 = h * 0.42f
+        val ew = h * 0.2f
+        val gap = h * 0.36f
+        val look = lookS.value * h * 0.18f
+        val wow = wowS.value.coerceIn(-0.2f, 1.3f)
+        val happy = happyS.value.coerceIn(0f, 1f)
+        val sleep = sleepS.value.coerceIn(0f, 1f)
+        val open = blinkS.value.coerceIn(0f, 1f) * (1f - sleep)
+        val ey = h / 2f
+        for (side in intArrayOf(-1, 1)) {
+            val ex = cx + side * gap * (1f + 0.12f * wow) + look
+            val w = ew * (1f + 0.4f * wow)
+            val hh = max(eh0 * (1f + 0.25f * wow) * open, w * 0.5f)
+            if (happy < 0.99f) {
+                setA(eyePaint, Color.WHITE, a * (1f - happy))
+                eyeRect.set(ex - w / 2f, ey - hh / 2f, ex + w / 2f, ey + hh / 2f)
+                canvas.drawRoundRect(eyeRect, w / 2f, w / 2f, eyePaint)
+            }
+            if (happy > 0.01f) {
+                eyeLine.strokeWidth = ew * 0.62f
+                setA(eyeLine, Color.WHITE, a * happy)
+                val lift = eh0 * 0.42f * happy
+                eyePath.reset()
+                eyePath.moveTo(ex - ew * 1.05f, ey + eh0 * 0.16f)
+                eyePath.quadTo(ex, ey + eh0 * 0.16f - lift * 2f, ex + ew * 1.05f, ey + eh0 * 0.16f)
+                canvas.drawPath(eyePath, eyeLine)
+                // pipi merona
+                setA(eyePaint, Color.rgb(255, 110, 150), a * happy * 0.55f)
+                canvas.drawCircle(ex + side * ew * 1.5f, ey + eh0 * 0.62f, ew * 0.5f, eyePaint)
+            }
+        }
+    }
+
     /** Umpan balik langsung saat tombol diketuk: pop kenyal + pindah ke tampilan aktif. */
     private fun pressButton(i: Int) {
         popS[i].value = 0.9f

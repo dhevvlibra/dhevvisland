@@ -46,6 +46,16 @@ object Prefs {
     const val POMO_FOCUS = "pomoFocus"
     const val BELL_MODE = "bellMode"       // tombol lonceng di panel: 0 senyap, 1 getar
     const val UI_DARK = "uiDark"
+
+    // teman AI (Groq)
+    const val AI_KEY = "aiKey"
+    const val AI_NAME = "aiName"
+    const val AI_MODEL = "aiModel"        // 0..2 indeks Ai.MODELS (model utama)
+    const val AI_HYPER = "aiHyper"        // mode hyperaktif, default MATI
+    const val AI_LEVEL = "aiLevel"        // 0 kalem, 1 normal, 2 heboh
+    const val AI_QUIET = "aiQuiet"        // jam tenang 22.00-06.00, default NYALA
+    const val AI_SHARE = "aiShare"        // boleh kirim judul lagu & nama aplikasi ke AI, default NYALA
+    const val AI_TTS = "aiTts"            // bacakan jawaban, default MATI
     const val POMO_BREAK = "pomoBreak"
     const val HAPTIC = "fHaptic"
     const val LONG_ACTION = "longAction" // 0 tidak ada, 1 screenshot, 2 senter, 3 kunci layar, 4 buka panel
@@ -58,7 +68,7 @@ object Prefs {
         TOP to 6, PILL_W to 110, PILL_H to 30,
         EXP_PORT to 58, EXP_LAND to 44, NOTIF_SEC to 5,
         SHADOW to 60, BLUR to 50, LONG_ACTION to 1,
-        ANIM_SPEED to 2, POMO_FOCUS to 25, POMO_BREAK to 5,
+        ANIM_SPEED to 2, POMO_FOCUS to 25, POMO_BREAK to 5, AI_LEVEL to 1,
     )
 
     private fun sp(c: Context) = c.getSharedPreferences("island", Context.MODE_PRIVATE)
@@ -68,6 +78,10 @@ object Prefs {
     fun feature(c: Context, k: String): Boolean = sp(c).getBoolean(k, true)
     fun setInt(c: Context, k: String, v: Int) = sp(c).edit().putInt(k, v).apply()
     fun setBool(c: Context, k: String, v: Boolean) = sp(c).edit().putBoolean(k, v).apply()
+    fun str(c: Context, k: String, def: String = ""): String = sp(c).getString(k, def) ?: def
+    fun setStr(c: Context, k: String, v: String) = sp(c).edit().putString(k, v).apply()
+    fun long(c: Context, k: String): Long = sp(c).getLong(k, 0L)
+    fun setLong(c: Context, k: String, v: Long) = sp(c).edit().putLong(k, v).apply()
 
     fun favorites(c: Context): List<String> =
         (sp(c).getString(FAVS, "") ?: "").split(',').filter { it.isNotBlank() }

@@ -144,6 +144,8 @@ object Island {
     var lastMedia: LastMedia? = null
     var listener: IslandListener? = null
     var mediaStatus = "Belum ada data"
+    /** Mikrofon sedang dipakai untuk ngomong ke teman AI (jangan tampilkan bar rekaman). */
+    var aiListening = false
 
     /** Riwayat deteksi terakhir (untuk layar Diagnostik). */
     val events = ArrayDeque<String>()
