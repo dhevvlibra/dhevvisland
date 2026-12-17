@@ -696,7 +696,7 @@ class MainActivity : Activity() {
         card.addView(hero)
         card.addView(Ui.pill(this, "💬  Ngobrol sekarang", true) {
             val o = Island.overlay
-            if (o != null) o.openChat(null) else startActivity(Intent(this, ChatActivity::class.java))
+            if (o != null) o.openChat(null) else toast("Nyalakan island dulu (Beranda → langkah setup), obrolannya tinggal di dalam island")
         }, Ui.lp().apply { setMargins(dp(16f), 0, dp(16f), dp(14f)) })
         card.addView(Ui.divider(this, 16f))
 

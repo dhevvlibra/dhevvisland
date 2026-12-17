@@ -1,10 +1,10 @@
 package com.dhevv.island
 
+import android.Manifest
 import android.animation.ValueAnimator
-import android.app.Activity
-import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Color
@@ -14,12 +14,13 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Shader
-import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.text.InputType
 import android.view.Choreographer
@@ -29,9 +30,9 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
 import android.view.WindowInsets
-import android.view.WindowManager
 import android.view.animation.PathInterpolator
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -44,14 +45,14 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * Obrolan dengan teman AI DI DALAM island: island yang sedang tampil "melebar ke bawah" jadi
- * kotak obrolan (bentuk, warna, dan pegas animasinya sama dengan island), lalu menyusut kembali
- * jadi island saat ditutup. Pakai jendela aktivitas transparan supaya keyboard bisa dipakai.
+ * Obrolan dengan teman AI yang benar-benar DI DALAM island: jendela obrolan tinggal di lapisan
+ * yang sama dengan island (di atas status bar). Island yang sedang tampil melebar ke bawah jadi
+ * kotak obrolan dengan pegas yang sama, lalu menyusut kembali jadi island saat ditutup.
  */
-class ChatActivity : Activity() {
+class ChatPanel(private val ctx: Context, private val host: IslandOverlay) {
 
     private val h = Handler(Looper.getMainLooper())
-    private lateinit var root: FrameLayout
+    private var root: Root? = null
     private lateinit var shape: IslandShape
     private lateinit var content: LinearLayout
     private lateinit var list: LinearLayout
@@ -59,60 +60,55 @@ class ChatActivity : Activity() {
     private lateinit var input: EditText
     private lateinit var status: TextView
     private lateinit var eyes: EyesAvatar
+    private lateinit var mic: TextView
+    private lateinit var sendBtn: TextView
     private lateinit var dim: View
     private var typing: View? = null
     private var typingAnim: ValueAnimator? = null
+    private var micAnim: ValueAnimator? = null
     private var waiting = false
     private var tts: TextToSpeech? = null
     private var ttsReady = false
     private var closing = false
-    private var handedOff = false
     private var topPx = 0
     private var imeBottom = 0
+    private var recognizer: SpeechRecognizer? = null
+    private var listening = false
 
-    private fun dp(v: Float) = Ui.dp(this, v)
+    val isOpen: Boolean get() = root != null
 
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        val win = window
-        win.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-        win.decorView // siapkan jendela dulu
-        if (Build.VERSION.SDK_INT >= 30) {
-            win.setDecorFitsSystemWindows(false)
-        } else {
-            @Suppress("DEPRECATION")
-            win.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LAYOUT_STABLE or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+    private fun dp(v: Float) = Ui.dp(ctx, v)
+
+    // ------------------------------------------------------------------ buka
+
+    fun show(seed: String?) {
+        val r0 = root
+        if (r0 != null) {
+            if (seed != null) addSeed(seed)
+            return
         }
-        win.statusBarColor = Color.TRANSPARENT
-        win.navigationBarColor = Color.TRANSPARENT
-        if (Build.VERSION.SDK_INT >= 28) {
-            win.attributes = win.attributes.apply { layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES }
-        }
-        win.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN)
-
-        topPx = dp(Prefs.int(this, Prefs.TOP).toFloat())
-        val o = Island.overlay
-        val speed = o?.speedFactor() ?: 1f
-
-        root = FrameLayout(this)
-        dim = View(this).apply {
-            setBackgroundColor(Color.argb(70, 0, 0, 0))
+        closing = false
+        waiting = false
+        topPx = dp(Prefs.int(ctx, Prefs.TOP).toFloat())
+        val r = Root(ctx)
+        root = r
+        dim = View(ctx).apply {
+            setBackgroundColor(Color.argb(60, 0, 0, 0))
             alpha = 0f
             setOnClickListener { close() }
         }
-        root.addView(dim, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        r.addView(dim, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
-        shape = IslandShape(this, speed)
+        shape = IslandShape(ctx, host.speedFactor())
         shape.targetW = chatWidth()
         content = buildContent()
         shape.addView(content)
-        root.addView(shape, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
+        r.addView(shape, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
             topMargin = topPx
         })
-        setContentView(root)
 
         // keyboard: kotak obrolan memendek supaya tetap di atas keyboard
-        root.setOnApplyWindowInsetsListener { _, ins ->
+        r.setOnApplyWindowInsetsListener { _, ins ->
             imeBottom = if (Build.VERSION.SDK_INT >= 30) {
                 ins.getInsets(WindowInsets.Type.ime()).bottom
             } else {
@@ -122,40 +118,54 @@ class ChatActivity : Activity() {
             applyMaxHeight()
             ins
         }
-        root.addOnLayoutChangeListener { _, _, t, _, b, _, ot, _, ob -> if (b - t != ob - ot) applyMaxHeight() }
+        r.addOnLayoutChangeListener { _, _, t, _, b, _, ot, _, ob -> if (b - t != ob - ot) applyMaxHeight() }
 
-        // isi awal
         setStatus()
         for (m in Ai.history) if (m.role != "system") addBubble(m.role == "user", m.text, animate = false)
-        handleSeed(intent)
-        if (!Ai.hasKey(this)) {
+        if (seed != null) addSeed(seed, animate = false)
+        if (!Ai.hasKey(ctx)) {
             addBubble(false, "Haii dap! Aku belum bisa ngobrol karena API key Groq belum diisi 🥺 Isi dulu di Dhev Island → Fitur → Teman AI ya.", animate = false)
             list.addView(chip("Buka pengaturan") {
-                startActivity(Intent(this, MainActivity::class.java).putExtra(MainActivity.EXTRA_TAB, 1))
                 close()
+                try {
+                    ctx.startActivity(Intent(ctx, MainActivity::class.java).putExtra(MainActivity.EXTRA_TAB, 1).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                } catch (_: Exception) {
+                }
             }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6f) })
         } else if (list.childCount == 0) {
             addBubble(false, "Haii dap! 👋 Mau ngobrolin apa nih? Ketik atau pencet 🎤 buat ngomong.", animate = false)
         }
-        scrollEnd()
 
         // mulai dari bentuk island yang sedang tampil, lalu melebar ke bawah
-        val from = o?.shapeNow() ?: floatArrayOf(dp(Prefs.int(this, Prefs.PILL_W).toFloat()).toFloat(), dp(Prefs.int(this, Prefs.PILL_H).toFloat()).toFloat(), dp(15f).toFloat())
+        val from = host.shapeNow()
         shape.startFrom(from[0], from[1], from[2])
         content.alpha = 0f
-        shape.viewTreeObserver.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
+        r.viewTreeObserver.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
             override fun onPreDraw(): Boolean {
-                shape.viewTreeObserver.removeOnPreDrawListener(this)
-                Island.overlay?.chatHandoff(true)
-                handedOff = true
+                r.viewTreeObserver.removeOnPreDrawListener(this)
+                host.chatHandoff(true)
                 shape.open()
                 dim.animate().alpha(1f).setDuration(300L).start()
+                scrollEnd()
                 return true
             }
         })
-
-        if (Prefs.bool(this, Prefs.AI_TTS, false)) {
-            tts = TextToSpeech(this) { st ->
+        if (!host.addChatWindow(r)) {
+            root = null
+            return
+        }
+        android.util.Log.i("DhevAI", "chat open")
+        h.postDelayed({
+            if (root != null) {
+                val a = IntArray(2)
+                val b = IntArray(2)
+                input.getLocationOnScreen(a)
+                sendBtn.getLocationOnScreen(b)
+                android.util.Log.i("DhevAI", "pos input ${a[0] + input.width / 2} ${a[1] + input.height / 2} send ${b[0] + sendBtn.width / 2} ${b[1] + sendBtn.height / 2}")
+            }
+        }, 1800L)
+        if (Prefs.bool(ctx, Prefs.AI_TTS, false)) {
+            tts = TextToSpeech(ctx) { st ->
                 if (st == TextToSpeech.SUCCESS) {
                     tts?.language = Locale("id", "ID")
                     ttsReady = true
@@ -166,38 +176,50 @@ class ChatActivity : Activity() {
 
     /** Lebar sama dengan island saat terbuka (mengikuti pengaturan lebar potret / lanskap). */
     private fun chatWidth(): Int {
-        val dm = resources.displayMetrics
+        val dm = ctx.resources.displayMetrics
         val sw = dm.widthPixels.toFloat()
-        val land = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-        val pct = Prefs.int(this, if (land) Prefs.EXP_LAND else Prefs.EXP_PORT) / 100f
+        val land = ctx.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        val pct = Prefs.int(ctx, if (land) Prefs.EXP_LAND else Prefs.EXP_PORT) / 100f
         val maxW = sw - dp(24f)
         return (sw * pct).coerceIn(min(dp(360f).toFloat(), maxW), maxW).roundToInt()
     }
 
     private fun applyMaxHeight() {
-        val rh = if (root.height > 0) root.height else resources.displayMetrics.heightPixels
+        val r = root ?: return
+        val rh = if (r.height > 0) r.height else ctx.resources.displayMetrics.heightPixels
         val avail = rh - topPx - imeBottom - dp(16f)
         shape.maxH = avail
-        scroll.maxH = min((resources.displayMetrics.heightPixels * 0.5f).toInt(), avail - dp(150f)).coerceAtLeast(dp(90f))
+        scroll.maxH = min((ctx.resources.displayMetrics.heightPixels * 0.5f).toInt(), avail - dp(150f)).coerceAtLeast(dp(90f))
         scroll.requestLayout()
         shape.requestLayout()
         scrollEnd()
     }
 
+    /** Akar jendela: tombol kembali menutup obrolan. */
+    private inner class Root(c: Context) : FrameLayout(c) {
+        override fun dispatchKeyEvent(e: KeyEvent): Boolean {
+            if (e.keyCode == KeyEvent.KEYCODE_BACK) {
+                if (e.action == KeyEvent.ACTION_UP) close()
+                return true
+            }
+            return super.dispatchKeyEvent(e)
+        }
+    }
+
     // ------------------------------------------------------------------ isi island obrolan
 
     private fun buildContent(): LinearLayout {
-        val c = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val c = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
 
-        val head = LinearLayout(this).apply {
+        val head = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(16f), dp(14f), dp(12f), dp(8f))
         }
-        eyes = EyesAvatar(this)
+        eyes = EyesAvatar(ctx)
         head.addView(eyes, LinearLayout.LayoutParams(dp(38f), dp(38f)))
-        val titles = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        titles.addView(label(Ai.name(this), 16f, Color.WHITE, true))
+        val titles = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+        titles.addView(label(Ai.name(ctx), 16f, Color.WHITE, true))
         status = label("", 12.5f, Color.rgb(152, 152, 160), false)
         titles.addView(status)
         head.addView(titles, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(12f) })
@@ -209,28 +231,28 @@ class ChatActivity : Activity() {
         head.addView(circle("✕", false) { close() }, LinearLayout.LayoutParams(dp(36f), dp(36f)).apply { marginStart = dp(8f) })
         c.addView(head)
 
-        list = LinearLayout(this).apply {
+        list = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(14f), dp(2f), dp(14f), dp(8f))
         }
-        scroll = MaxScroll(this, (resources.displayMetrics.heightPixels * 0.42f).toInt()).apply {
+        scroll = MaxScroll(ctx, (ctx.resources.displayMetrics.heightPixels * 0.42f).toInt()).apply {
             isVerticalScrollBarEnabled = false
             overScrollMode = View.OVER_SCROLL_NEVER
             addView(list)
         }
         c.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
-        val row = LinearLayout(this).apply {
+        val row = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(12f), dp(6f), dp(12f), dp(14f))
         }
-        input = EditText(this).apply {
-            hint = "Ngobrol sama ${Ai.name(this@ChatActivity)}…"
+        input = EditText(ctx).apply {
+            hint = "Ngobrol sama ${Ai.name(ctx)}…"
             setHintTextColor(Color.rgb(110, 110, 118))
             setTextColor(Color.WHITE)
             textSize = 15f
-            background = Ui.rounded(this@ChatActivity, Color.rgb(28, 28, 31), 22f, Color.rgb(44, 44, 50))
+            background = Ui.rounded(ctx, Color.rgb(28, 28, 31), 22f, Color.rgb(44, 44, 50))
             setPadding(dp(16f), dp(10f), dp(16f), dp(10f))
             maxLines = 4
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or InputType.TYPE_TEXT_FLAG_MULTI_LINE
@@ -245,29 +267,23 @@ class ChatActivity : Activity() {
             }
         }
         row.addView(input, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        row.addView(circle("🎤", false) { listen() }, LinearLayout.LayoutParams(dp(42f), dp(42f)).apply { marginStart = dp(8f) })
-        row.addView(circle("↑", true) { send() }, LinearLayout.LayoutParams(dp(42f), dp(42f)).apply { marginStart = dp(8f) })
+        mic = circle("🎤", false) { toggleListen() }
+        row.addView(mic, LinearLayout.LayoutParams(dp(42f), dp(42f)).apply { marginStart = dp(8f) })
+        sendBtn = circle("↑", true) { send() }
+        row.addView(sendBtn, LinearLayout.LayoutParams(dp(42f), dp(42f)).apply { marginStart = dp(8f) })
         c.addView(row)
         return c
     }
 
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        handleSeed(intent)
-        scrollEnd()
-    }
-
     /** Membalas celetukan: celetukannya masuk ke obrolan supaya AI tahu konteksnya. */
-    private fun handleSeed(i: Intent?) {
-        val seed = i?.getStringExtra(EXTRA_SEED) ?: return
-        i.removeExtra(EXTRA_SEED)
+    private fun addSeed(seed: String, animate: Boolean = true) {
         if (Ai.history.lastOrNull()?.text == seed) return
         Ai.history.add(Ai.Msg("assistant", seed))
-        addBubble(false, seed, animate = false)
+        addBubble(false, seed, animate = animate)
     }
 
     private fun setStatus(t: String? = null) {
-        status.text = t ?: if (Ai.hasKey(this)) {
+        status.text = t ?: if (Ai.hasKey(ctx)) {
             "Online · Groq" + (if (Ai.lastModel.isNotEmpty()) " · " + Ai.modelName(Ai.lastModel) else "")
         } else {
             "Belum tersambung"
@@ -279,8 +295,9 @@ class ChatActivity : Activity() {
     private fun send() {
         val t = input.text.toString().trim()
         if (t.isEmpty() || waiting || closing) return
-        if (!Ai.hasKey(this)) {
-            Toast.makeText(this, "Isi API key Groq dulu di pengaturan", Toast.LENGTH_SHORT).show()
+        android.util.Log.i("DhevAI", "send: $t")
+        if (!Ai.hasKey(ctx)) {
+            Toast.makeText(ctx, "Isi API key Groq dulu di pengaturan", Toast.LENGTH_SHORT).show()
             return
         }
         input.setText("")
@@ -290,12 +307,12 @@ class ChatActivity : Activity() {
         setStatus("lagi mikir…")
         eyes.mood(2, 1400L)
         eyes.thinking(true)
-        Ai.chat(this, t) { reply, err ->
+        Ai.chat(ctx, t) { reply, err ->
             waiting = false
+            if (root == null) return@chat
             hideTyping()
             eyes.thinking(false)
             setStatus()
-            if (isFinishing) return@chat
             if (reply != null) {
                 addBubble(false, reply, animate = true, typewriter = true)
                 eyes.mood(1, 2600L)
@@ -314,43 +331,121 @@ class ChatActivity : Activity() {
         e.speak(clean, TextToSpeech.QUEUE_FLUSH, null, "dhev-ai")
     }
 
-    private fun listen() {
+    // ------------------------------------------------------------------ suara (langsung, teks muncul sambil ngomong)
+
+    private fun toggleListen() {
+        if (listening) {
+            recognizer?.stopListening()
+            return
+        }
+        if (ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            val r = root ?: return
+            host.setChatPassive(r, true)
+            MicPermActivity.onResult = { ok ->
+                root?.let { host.setChatPassive(it, false) }
+                if (ok) h.postDelayed({ toggleListen() }, 250L) else Toast.makeText(ctx, "Izin mikrofon ditolak", Toast.LENGTH_SHORT).show()
+            }
+            try {
+                ctx.startActivity(Intent(ctx, MicPermActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            } catch (_: Exception) {
+                host.setChatPassive(r, false)
+            }
+            return
+        }
+        if (!SpeechRecognizer.isRecognitionAvailable(ctx)) {
+            Toast.makeText(ctx, "Pengenalan suara tidak tersedia (butuh aplikasi Google)", Toast.LENGTH_LONG).show()
+            return
+        }
+        val sr = recognizer ?: SpeechRecognizer.createSpeechRecognizer(ctx).also { recognizer = it }
+        sr.setRecognitionListener(object : RecognitionListener {
+            override fun onReadyForSpeech(params: Bundle?) {
+                setStatus("lagi dengerin… ngomong aja")
+            }
+
+            override fun onBeginningOfSpeech() {}
+            override fun onRmsChanged(rmsdB: Float) {
+                val k = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
+                mic.scaleX = 1f + 0.18f * k
+                mic.scaleY = 1f + 0.18f * k
+            }
+
+            override fun onBufferReceived(buffer: ByteArray?) {}
+            override fun onEndOfSpeech() {}
+            override fun onError(error: Int) {
+                stopListenUi()
+                if (error != SpeechRecognizer.ERROR_NO_MATCH && error != SpeechRecognizer.ERROR_SPEECH_TIMEOUT && error != SpeechRecognizer.ERROR_CLIENT) {
+                    Toast.makeText(ctx, "Suara gagal dikenali (kode $error)", Toast.LENGTH_SHORT).show()
+                }
+            }
+
+            override fun onResults(results: Bundle?) {
+                stopListenUi()
+                val t = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                if (!t.isNullOrBlank()) {
+                    input.setText(t)
+                    send()
+                }
+            }
+
+            override fun onPartialResults(partial: Bundle?) {
+                val t = partial?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                if (!t.isNullOrBlank()) {
+                    input.setText(t)
+                    input.setSelection(t.length)
+                }
+            }
+
+            override fun onEvent(eventType: Int, params: Bundle?) {}
+        })
         val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "id-ID")
-            putExtra(RecognizerIntent.EXTRA_PROMPT, "Ngomong ke ${Ai.name(this@ChatActivity)}…")
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+        }
+        Island.aiListening = true
+        listening = true
+        hideKeyboard()
+        mic.background = Ui.rounded(ctx, Color.rgb(255, 69, 58), 22f)
+        eyes.mood(2, 1200L)
+        micAnim = ValueAnimator.ofFloat(0.6f, 1f).apply {
+            duration = 600L
+            repeatMode = ValueAnimator.REVERSE
+            repeatCount = ValueAnimator.INFINITE
+            addUpdateListener { mic.alpha = it.animatedValue as Float }
+            start()
         }
         try {
-            Island.aiListening = true
-            startActivityForResult(i, REQ_SPEECH)
-        } catch (_: ActivityNotFoundException) {
-            Island.aiListening = false
-            Toast.makeText(this, "Pengenalan suara tidak tersedia di perangkat ini", Toast.LENGTH_LONG).show()
+            sr.startListening(i)
+        } catch (_: Exception) {
+            stopListenUi()
         }
     }
 
-    @Deprecated("Deprecated in Java")
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != REQ_SPEECH) return
+    private fun stopListenUi() {
+        listening = false
+        micAnim?.cancel()
+        micAnim = null
+        if (root == null) return
+        mic.alpha = 1f
+        mic.scaleX = 1f
+        mic.scaleY = 1f
+        mic.background = android.graphics.drawable.RippleDrawable(
+            android.content.res.ColorStateList.valueOf(Color.argb(60, 255, 255, 255)),
+            Ui.rounded(ctx, Color.rgb(38, 38, 42), 22f), null,
+        )
+        setStatus()
         h.postDelayed({ Island.aiListening = false }, 1500L)
-        val text = data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
-        if (resultCode == RESULT_OK && !text.isNullOrBlank()) {
-            input.setText(text)
-            send()
-        }
     }
 
     // ------------------------------------------------------------------ gelembung
 
     private fun addBubble(me: Boolean, text: String, animate: Boolean, typewriter: Boolean = false) {
         val tv = label(if (typewriter) "" else text, 15f, if (me) Color.BLACK else Color.WHITE, false).apply {
-            background = Ui.rounded(this@ChatActivity, if (me) Color.WHITE else Color.rgb(38, 38, 42), 18f)
+            background = Ui.rounded(ctx, if (me) Color.WHITE else Color.rgb(38, 38, 42), 18f)
             setPadding(dp(14f), dp(9f), dp(14f), dp(9f))
             maxWidth = (shape.targetW * 0.78f).toInt()
-            setTextIsSelectable(!typewriter)
         }
-        val wrap = LinearLayout(this).apply {
+        val wrap = LinearLayout(ctx).apply {
             gravity = if (me) Gravity.END else Gravity.START
             addView(tv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
@@ -372,17 +467,16 @@ class ChatActivity : Activity() {
                 }
                 start()
             }
-            h.postDelayed({ tv.setTextIsSelectable(true) }, dur + 50L)
         }
         scrollEnd()
     }
 
     private fun showTyping() {
         val tv = label("•  •  •", 16f, Color.rgb(170, 170, 178), true).apply {
-            background = Ui.rounded(this@ChatActivity, Color.rgb(38, 38, 42), 18f)
+            background = Ui.rounded(ctx, Color.rgb(38, 38, 42), 18f)
             setPadding(dp(16f), dp(8f), dp(16f), dp(8f))
         }
-        val wrap = LinearLayout(this).apply { addView(tv) }
+        val wrap = LinearLayout(ctx).apply { addView(tv) }
         list.addView(wrap, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             topMargin = dp(6f)
         })
@@ -407,10 +501,11 @@ class ChatActivity : Activity() {
     }
 
     private fun scrollEnd() {
+        if (root == null) return
         scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
     }
 
-    private fun label(s: String, sp: Float, color: Int, bold: Boolean): TextView = TextView(this).apply {
+    private fun label(s: String, sp: Float, color: Int, bold: Boolean): TextView = TextView(ctx).apply {
         text = s
         textSize = sp
         setTextColor(color)
@@ -423,68 +518,69 @@ class ChatActivity : Activity() {
             gravity = Gravity.CENTER
             background = android.graphics.drawable.RippleDrawable(
                 android.content.res.ColorStateList.valueOf(Color.argb(60, 255, 255, 255)),
-                Ui.rounded(this@ChatActivity, if (filled) Color.WHITE else Color.rgb(38, 38, 42), 22f), null,
+                Ui.rounded(ctx, if (filled) Color.WHITE else Color.rgb(38, 38, 42), 22f), null,
             )
             setOnClickListener { onClick() }
         }
 
     private fun chip(s: String, onClick: () -> Unit): TextView = label(s, 14f, Color.BLACK, true).apply {
-        background = Ui.rounded(this@ChatActivity, Color.WHITE, 18f)
+        background = Ui.rounded(ctx, Color.WHITE, 18f)
         setPadding(dp(16f), dp(9f), dp(16f), dp(9f))
         setOnClickListener { onClick() }
+    }
+
+    private fun hideKeyboard() {
+        try {
+            (ctx.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(input.windowToken, 0)
+        } catch (_: Exception) {
+        }
     }
 
     // ------------------------------------------------------------------ tutup
 
     /** Isi memudar, lalu kotak obrolan menyusut kembali jadi island dan island asli mengambil alih. */
-    private fun close() {
+    fun close() {
+        val r = root ?: return
         if (closing) return
         closing = true
+        recognizer?.cancel()
+        stopListenUi()
         hideKeyboard()
         dim.animate().alpha(0f).setDuration(260L).start()
         content.animate().alpha(0f).setDuration(110L).withEndAction {
-            val to = Island.overlay?.restShape()
-                ?: floatArrayOf(dp(Prefs.int(this, Prefs.PILL_W).toFloat()).toFloat(), dp(Prefs.int(this, Prefs.PILL_H).toFloat()).toFloat(), dp(15f).toFloat())
-            shape.closeTo(to[0], to[1], to[2]) { finishNow() }
+            val to = host.restShape()
+            shape.closeTo(to[0], to[1], to[2]) {
+                host.chatHandoff(false)
+                // beri satu frame supaya island asli sudah tergambar sebelum kotak obrolan dilepas
+                h.postDelayed({ remove(r) }, 32L)
+            }
         }.start()
     }
 
-    private fun finishNow() {
-        Island.overlay?.chatHandoff(false)
-        handedOff = false
-        finish()
-        @Suppress("DEPRECATION")
-        overridePendingTransition(0, 0)
+    /** Tutup seketika (island dimatikan / layanan berhenti). */
+    fun dismissNow() {
+        val r = root ?: return
+        host.chatHandoff(false)
+        remove(r)
     }
 
-    private fun hideKeyboard() {
+    private fun remove(r: View) {
+        typingAnim?.cancel()
+        micAnim?.cancel()
+        shape.stop()
         try {
-            (getSystemService(Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager)
-                .hideSoftInputFromWindow(input.windowToken, 0)
+            recognizer?.destroy()
         } catch (_: Exception) {
         }
-    }
-
-    @Deprecated("Deprecated in Java")
-    override fun onBackPressed() = close()
-
-    override fun onStop() {
-        super.onStop()
-        // pindah aplikasi / layar mati: kembalikan island seketika
-        if (!isChangingConfigurations && !Island.aiListening && !isFinishing) {
-            Island.overlay?.chatHandoff(false)
-            handedOff = false
-            finish()
-        }
-    }
-
-    override fun onDestroy() {
-        typingAnim?.cancel()
-        shape.stop()
+        recognizer = null
         tts?.shutdown()
+        tts = null
+        ttsReady = false
         Island.aiListening = false
-        if (handedOff) Island.overlay?.chatHandoff(false)
-        super.onDestroy()
+        host.removeChatWindow(r)
+        root = null
+        closing = false
+        android.util.Log.i("DhevAI", "chat closed")
     }
 
     // =====================================================================================
@@ -765,8 +861,4 @@ class ChatActivity : Activity() {
         }
     }
 
-    companion object {
-        const val EXTRA_SEED = "seed"
-        private const val REQ_SPEECH = 7
-    }
 }

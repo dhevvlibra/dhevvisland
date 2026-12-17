@@ -214,6 +214,7 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
         system.stop()
         extras.stop()
         buddy.stop()
+        chat.dismissNow()
         ringtone?.stop()
         try {
             cam.unregisterTorchCallback(torchCb)
@@ -698,19 +699,53 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
 
     /** Buka obrolan. seed = celetukan yang sedang dibalas (jadi konteks). */
     fun openChat(seed: String?) {
-        val i = Intent(ctx, ChatActivity::class.java)
-        if (seed != null) i.putExtra(ChatActivity.EXTRA_SEED, seed)
-        // island tetap tampil sampai layar obrolan siap mengambil alih bentuknya
+        if (!attached) return
         handler.removeCallbacks(collapseRunnable)
-        if (temp != null) handler.postDelayed(collapseRunnable, 3000L) // cadangan kalau layar obrolan gagal dibuka
-        try {
-            ctx.startActivity(
-                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                android.app.ActivityOptions.makeCustomAnimation(ctx, 0, 0).toBundle(),
-            )
-        } catch (_: Exception) {
-            launch(i)
+        chat.show(seed)
+    }
+
+    /** Kotak obrolan yang tinggal di lapisan yang sama dengan island (di atas status bar). */
+    val chat: ChatPanel by lazy { ChatPanel(ctx, this) }
+
+    /** Jendela obrolan: layar penuh transparan, bisa fokus (untuk keyboard), di atas status bar. */
+    fun addChatWindow(v: View): Boolean {
+        val p = WindowManager.LayoutParams()
+        baseParams(p, "DhevIslandChat")
+        p.flags = WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
+        p.width = WindowManager.LayoutParams.MATCH_PARENT
+        p.height = WindowManager.LayoutParams.MATCH_PARENT
+        p.y = 0
+        p.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING or WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN
+        if (Build.VERSION.SDK_INT >= 30) p.fitInsetsTypes = 0
+        val strength = Prefs.int(ctx, Prefs.BLUR).coerceIn(0, 100)
+        if (strength > 0 && blurSupported()) {
+            p.flags = p.flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
+            if (Build.VERSION.SDK_INT >= 31) p.blurBehindRadius = (dp(40f) * strength / 100f).toInt().coerceAtLeast(1)
         }
+        return try {
+            wm.addView(v, p)
+            true
+        } catch (e: Exception) {
+            Island.log("Obrolan gagal dibuka: " + e.message)
+            false
+        }
+    }
+
+    fun removeChatWindow(v: View) {
+        try {
+            wm.removeView(v)
+        } catch (_: Exception) {
+        }
+    }
+
+    /** Saat mic dipakai / dialog izin tampil: jendela obrolan sementara tidak menangkap sentuhan & fokus. */
+    fun setChatPassive(v: View, passive: Boolean) {
+        val p = v.layoutParams as? WindowManager.LayoutParams ?: return
+        val f = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        p.flags = if (passive) p.flags or f else p.flags and f.inv()
+        update(v, p)
     }
 
     private var chatOpen = false

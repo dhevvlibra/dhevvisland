@@ -33,11 +33,16 @@ tapattr text "Fitur"; sleep 3
 texts 3 | tail -1
 tapattr content-desc "Mode hyperaktif"; sleep 7
 tapattr text "Ngobrol sekarang"; sleep 4
-adb exec-out screencap -p > shot_chat.png
-echo "--- layar obrolan:"; texts 20 | grep -v "Dhev Island\|Beranda\|Tampilan\|Lainnya"
-adb shell input text "halo"
-tapattr text "↑"; sleep 3
-tapattr text "✕"; sleep 3
+POS=$(adb logcat -d -s DhevAI | grep "pos input" | tail -1)
+echo "posisi: $POS"
+set -- $(echo "$POS" | grep -o 'input [0-9]* [0-9]* send [0-9]* [0-9]*' | tr -d 'a-z')
+if [ -n "$1" ]; then
+  adb shell input tap $1 $2; sleep 2
+  adb shell input text "halo"; sleep 1
+  adb shell input keyevent KEYCODE_BACK; sleep 1   # tutup keyboard dulu (tombol back pertama)
+  adb shell input tap $3 $4; sleep 3
+fi
+adb shell input keyevent KEYCODE_BACK; sleep 3
 tapattr content-desc "Mode hyperaktif"; sleep 8
 echo "--- double tap AI & long press tidak dites (butuh gestur)"
 
