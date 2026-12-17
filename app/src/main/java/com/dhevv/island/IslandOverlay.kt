@@ -727,6 +727,7 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
         )
         view.mascotMood(mood, ms + 2500L)
         showTemp(c, ms)
+        android.util.Log.i("DhevAI", "say: $text")
         return true
     }
 

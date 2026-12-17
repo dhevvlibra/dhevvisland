@@ -223,6 +223,7 @@ object Ai {
             }
             conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
             val code = conn.responseCode
+            android.util.Log.i("DhevAI", "groq $model -> $code")
             conn.getHeaderField("x-ratelimit-remaining-requests")?.toIntOrNull()?.let {
                 Prefs.setInt(c, "aiRem_$model", it)
                 Prefs.setLong(c, "aiRemAt_$model", System.currentTimeMillis())

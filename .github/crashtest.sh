@@ -1,54 +1,49 @@
 #!/bin/bash
-set -x
 P=com.dhevv.island
 dump() { adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1; adb shell cat /sdcard/ui.xml; }
-tapdesc() { # tap elemen berdasarkan content-desc atau text
-  B=$(dump | grep -o "\(content-desc\|text\)=\"$1\"[^>]*bounds=\"\[[0-9]*,[0-9]*\]\[[0-9]*,[0-9]*\]\"" | head -1 | grep -o '\[[0-9]*,[0-9]*\]\[[0-9]*,[0-9]*\]')
-  echo "tap '$1' -> $B"
+tapattr() { # $1 = atribut (text|content-desc), $2 = potongan nilai
+  B=$(dump | grep -o "$1=\"[^\"]*$2[^\"]*\"[^>]*bounds=\"\[[0-9]*,[0-9]*\]\[[0-9]*,[0-9]*\]\"" | head -1 | grep -o '\[[0-9]*,[0-9]*\]\[[0-9]*,[0-9]*\]')
+  echo "tap $1~'$2' -> ${B:-TIDAK KETEMU}"
   [ -z "$B" ] && return 1
-  N=$(echo $B | grep -o '[0-9]*' | tr '\n' ' '); set -- $N
+  set -- $(echo $B | grep -o '[0-9]*' | tr '\n' ' ')
   adb shell input tap $((($1+$3)/2)) $((($2+$4)/2)); return 0
 }
 texts() { dump | grep -o 'text="[^"]\+"' | head -${1:-40}; }
 
-adb install -r DhevIsland.apk
+adb install -r DhevIsland.apk >/dev/null
 adb shell appops set $P SYSTEM_ALERT_WINDOW allow
 adb shell cmd notification allow_listener $P/$P.IslandListener
 adb logcat -c
-adb shell am start -n $P/.MainActivity
+adb shell am start -n $P/.MainActivity >/dev/null
 sleep 8
 adb shell settings put secure enabled_accessibility_services $P/$P.IslandA11y
 adb shell settings put secure accessibility_enabled 1
 sleep 8
 SIZE=$(adb shell wm size | grep -o '[0-9]*x[0-9]*' | tail -1); W=${SIZE%x*}
-adb shell input keyevent KEYCODE_HOME
-sleep 3
+adb shell input keyevent KEYCODE_HOME; sleep 3
 for y in 20 35 50; do adb shell input tap $((W/2)) $y; sleep 2.5; done
-adb shell input keyevent KEYCODE_HOME
-sleep 2
+adb shell input keyevent KEYCODE_HOME; sleep 2
 
 echo "===== TEMA ====="
-adb shell am start -n $P/.MainActivity
-sleep 4
-tapdesc "Ganti mode gelap / terang" && sleep 3 && tapdesc "Ganti mode gelap / terang" && sleep 3
+adb shell am start -n $P/.MainActivity >/dev/null; sleep 4
+tapattr content-desc "Ganti mode gelap" && sleep 3 && tapattr content-desc "Ganti mode gelap" && sleep 3
 
 echo "===== AI ====="
-adb shell am force-stop $P >/dev/null 2>&1 || true
-sleep 1
-adb shell am start -n $P/.MainActivity --ei tab 1
-sleep 5
-texts 30
-tapdesc "Mode hyperaktif"; sleep 5
-echo "--- setelah hyperaktif ON:"; dump | grep -o 'text="[^"]*\(Dhevi\|dap\)[^"]*"' | head
-tapdesc "💬  Ngobrol sekarang"; sleep 4
-echo "--- layar obrolan:"; texts 30
+tapattr text "Fitur"; sleep 3
+texts 3 | tail -1
+tapattr content-desc "Mode hyperaktif"; sleep 7
+tapattr text "Ngobrol sekarang"; sleep 4
+echo "--- layar obrolan:"; texts 20 | grep -v "Dhev Island\|Beranda\|Tampilan\|Lainnya"
 adb shell input text "halo"
-tapdesc "↑"; sleep 3
-tapdesc "✕"; sleep 3
-tapdesc "Mode hyperaktif"; sleep 6
+tapattr text "↑"; sleep 3
+tapattr text "✕"; sleep 3
+tapattr content-desc "Mode hyperaktif"; sleep 8
+echo "--- double tap AI & long press tidak dites (butuh gestur)"
 
 adb logcat -d > logcat.txt
+echo "===== LOG AI ====="
+grep "DhevAI" logcat.txt | cut -c1-200
 echo "===== CRASH ====="
-grep -A45 "FATAL EXCEPTION" logcat.txt | head -120 || true
-grep -E "AndroidRuntime|dhevv" logcat.txt | grep -iE "exception|error" | head -20 || true
+grep -A40 "FATAL EXCEPTION" logcat.txt | head -100
+grep "E AndroidRuntime" logcat.txt | head -5
 echo "===== DONE ====="
