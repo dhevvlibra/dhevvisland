@@ -1784,10 +1784,13 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
      * false kalau lingkarannya sudah terlalu jauh / saling menutupi.
      */
     private fun metaball(p: Path, x1: Float, y1: Float, r1: Float, x2: Float, y2: Float, r2: Float): Boolean {
-        val v = 0.5f
         val handle = 2.4f
         val d = hypot(x2 - x1, y2 - y1)
-        if (r1 <= 0f || r2 <= 0f || d > r1 + r2 * 2.5f || d <= abs(r1 - r2)) return false
+        // leher menipis lalu putus halus, jadi saat diam bulatan benar-benar terpisah seperti di iPhone
+        val cut = r1 + r2 + dp(5f)
+        if (r1 <= 0f || r2 <= 0f || d >= cut || d <= abs(r1 - r2)) return false
+        val v = 0.5f * (1f - smooth(r1 + r2 - dp(5f), cut, d))
+        if (v < 0.02f) return false
         val pi = Math.PI.toFloat()
         val u1 = if (d < r1 + r2) acos(((r1 * r1 + d * d - r2 * r2) / (2f * r1 * d)).coerceIn(-1f, 1f)) else 0f
         val u2 = if (d < r1 + r2) acos(((r2 * r2 + d * d - r1 * r1) / (2f * r2 * d)).coerceIn(-1f, 1f)) else 0f
