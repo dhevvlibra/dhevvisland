@@ -305,6 +305,7 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
     fun onIncomingCall(c: IslandContent) = showTemp(c, 30_000L)
 
     fun onSystem(c: IslandContent, ms: Long = 2500L) {
+        android.util.Log.i("DhevUI", "system ${c.title} ${c.text}")
         val t = temp
         if (t?.kind == Kind.CALL) return
         if (t?.kind == Kind.PANEL && c.kind == Kind.RINGER) {

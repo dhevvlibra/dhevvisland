@@ -147,6 +147,7 @@ class SystemWatcher(private val ctx: Context, private val o: IslandOverlay) {
         }
         main.removeCallbacks(recConfirm)
         main.removeCallbacks(ringerTask)
+        main.removeCallbacks(privOff)
     }
 
     // ------------------------------------------------------------------ baterai
@@ -326,12 +327,29 @@ class SystemWatcher(private val ctx: Context, private val o: IslandOverlay) {
 
     // ------------------------------------------------------------------ privasi
 
+    private var privShown = false
+    private val privOff = Runnable {
+        privShown = false
+        o.onPrivacy(camBusy.isNotEmpty(), micBusy)
+    }
+
+    /** Titik menyala seketika, padam setelah jeda singkat (kamera sering ganti lensa / dibuka ulang). */
     private fun pushPrivacy() {
         if (!Prefs.feature(ctx, Prefs.F_PRIVACY)) {
+            main.removeCallbacks(privOff)
+            privShown = false
             o.onPrivacy(false, false)
             return
         }
-        o.onPrivacy(camBusy.isNotEmpty(), micBusy)
+        val cam = camBusy.isNotEmpty()
+        if (cam || micBusy) {
+            main.removeCallbacks(privOff)
+            privShown = true
+            o.onPrivacy(cam, micBusy)
+        } else if (privShown) {
+            main.removeCallbacks(privOff)
+            main.postDelayed(privOff, 900L)
+        }
     }
 
     // ------------------------------------------------------------------ mode fokus (Jangan Ganggu)
@@ -339,6 +357,7 @@ class SystemWatcher(private val ctx: Context, private val o: IslandOverlay) {
     private fun onFocus() {
         val nm = ctx.getSystemService(android.app.NotificationManager::class.java)
         val f = nm.currentInterruptionFilter
+        android.util.Log.i("DhevUI", "focus filter=$f prev=$lastFilter")
         val wasOn = lastFilter > android.app.NotificationManager.INTERRUPTION_FILTER_ALL
         val on = f > android.app.NotificationManager.INTERRUPTION_FILTER_ALL
         lastFilter = f
