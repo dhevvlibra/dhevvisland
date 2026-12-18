@@ -523,6 +523,9 @@ class MainActivity : Activity() {
                     box.addView(toggleRow("Tarik melar & geser", "Island mengikuti jari seperti karet.", Prefs.F_DRAG, true, live = true))
                     box.addView(Ui.divider(this, 16f))
                     box.addView(toggleRow("Transisi blur", "Isi muncul dari buram jadi tajam (Android 12 ke atas).", Prefs.F_BLURFX, true, live = true))
+                    box.addView(Ui.divider(this, 16f))
+                    box.addView(Ui.pill(this, "Coba island membelah (musik + timer)", true) { testOnScreen("split") },
+                        Ui.lp().apply { setMargins(dp(16f), dp(12f), dp(16f), dp(12f)) })
                 },
             ),
             Feature(
@@ -1339,6 +1342,10 @@ class MainActivity : Activity() {
             return
         }
         when (what) {
+            "split" -> {
+                testOnScreen("media")
+                h.postDelayed({ testOnScreen("timer") }, 900L)
+            }
             "panel" -> o.openPanel()
             "notif" -> sample("notif")?.let { o.onNotification(it) }
             "call" -> sample("call")?.let { o.onIncomingCall(it) }

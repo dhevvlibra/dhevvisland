@@ -193,6 +193,16 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
         }
         showRest()
         buddy.start()
+        // pemicu tes dari adb (hanya pengirim dengan izin DUMP, yaitu shell / sistem)
+        try {
+            val f = IntentFilter("com.dhevv.island.TEST")
+            if (Build.VERSION.SDK_INT >= 33) {
+                ctx.registerReceiver(debugRx, f, "android.permission.DUMP", null, Context.RECEIVER_EXPORTED)
+            } else {
+                ctx.registerReceiver(debugRx, f, "android.permission.DUMP", null)
+            }
+        } catch (_: Exception) {
+        }
         // listener notifikasi bisa tersambung lebih dulu dari island; tanpa ini musik yang sudah
         // diputar sebelum island menyala baru muncul saat lagu berganti
         handler.postDelayed({
@@ -213,6 +223,10 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
         handler.removeCallbacksAndMessages(null)
         if (!attached) return
         attached = false
+        try {
+            ctx.unregisterReceiver(debugRx)
+        } catch (_: Exception) {
+        }
         system.stop()
         extras.stop()
         buddy.stop()
@@ -1129,11 +1143,39 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
         showRest()
     }
 
+    private val debugRx = object : android.content.BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) {
+            when (i.getStringExtra("code")) {
+                "split" -> {
+                    onMedia(IslandContent(
+                        kind = Kind.MEDIA, icon = ctx.applicationInfo.loadIcon(ctx.packageManager), title = "Tes lagu", text = "Dhev",
+                        key = "test-media", id = MEDIA_ID, playing = true,
+                        mediaPos = 10_000L, mediaDur = 200_000L, mediaPosAt = SystemClock.elapsedRealtime(),
+                    ))
+                    handler.postDelayed({
+                        onLive(IslandContent(
+                            kind = Kind.TIMER, icon = ctx.applicationInfo.loadIcon(ctx.packageManager), title = "Timer", text = "Tes",
+                            key = "test-timer", accent = C_ORANGE, chronoBase = System.currentTimeMillis() + 60_000L, countDown = true,
+                        ))
+                    }, 800L)
+                }
+                "swap" -> onIslandSwap(1)
+                "sec" -> onSecondaryTap()
+                "clear" -> {
+                    removeLive("test-timer")
+                    onMedia(null)
+                }
+            }
+            android.util.Log.i("DhevUI", "test ${i.getStringExtra("code")} top=${top()?.title} second=${second()?.title}")
+        }
+    }
+
     /** Titik privasi dari SystemWatcher (kamera / mikrofon sedang dipakai). */
     fun onPrivacy(cam: Boolean, mic: Boolean) {
         if (!attached) return
         // senter island sendiri bisa membuat kamera "sibuk" di sebagian HP
         val camReal = cam && !torchOn && SystemClock.elapsedRealtime() - torchChangedAt > 1500L
+        android.util.Log.i("DhevUI", "privacy cam=$camReal mic=$mic")
         view.setPrivacy(camReal, mic)
     }
 

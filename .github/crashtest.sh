@@ -46,9 +46,29 @@ adb shell input keyevent KEYCODE_BACK; sleep 3
 tapattr content-desc "Mode hyperaktif"; sleep 8
 echo "--- double tap AI & long press tidak dites (butuh gestur)"
 
+echo "===== IOS ====="
+adb shell input keyevent KEYCODE_HOME; sleep 2
+adb shell am broadcast -a com.dhevv.island.TEST --es code split >/dev/null; sleep 4
+adb shell am broadcast -a com.dhevv.island.TEST --es code none >/dev/null; sleep 1
+# tarik island ke bawah perlahan (melar), lalu lepas
+adb shell input swipe $((W/2)) 30 $((W/2)) 180 600; sleep 3
+adb shell input keyevent KEYCODE_HOME; sleep 2
+# geser ke samping: tukar aktivitas
+adb shell input swipe $((W/2)) 30 $((W/2 + 160)) 34 250; sleep 2
+adb shell am broadcast -a com.dhevv.island.TEST --es code none >/dev/null; sleep 1
+adb shell am broadcast -a com.dhevv.island.TEST --es code swap >/dev/null; sleep 2
+adb shell am broadcast -a com.dhevv.island.TEST --es code sec >/dev/null; sleep 3
+# kamera: titik hijau
+adb shell am start -a android.media.action.STILL_IMAGE_CAMERA >/dev/null; sleep 6
+adb shell input keyevent KEYCODE_HOME; sleep 4
+# Jangan Ganggu nyala / mati
+adb shell cmd notification set_dnd on; sleep 3
+adb shell cmd notification set_dnd off; sleep 3
+adb shell am broadcast -a com.dhevv.island.TEST --es code clear >/dev/null; sleep 3
+grep -h "" /dev/null
 adb logcat -d > logcat.txt
 echo "===== LOG AI ====="
-grep "DhevAI" logcat.txt | cut -c1-200
+grep -E "DhevAI|DhevUI|Jangan Ganggu" logcat.txt | cut -c1-220
 echo "===== CRASH ====="
 grep -A40 "FATAL EXCEPTION" logcat.txt | head -100
 grep "E AndroidRuntime" logcat.txt | head -5
