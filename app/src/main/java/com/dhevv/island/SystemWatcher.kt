@@ -27,6 +27,7 @@ class SystemWatcher(private val ctx: Context, private val o: IslandOverlay) {
     private val camBusy = HashSet<String>()
     private var micBusy = false
     private var lastRinger = 0L
+    private var lastFocus = 0L
     private var lastFilter = -1
     private val btSeen = HashMap<String, Long>()
     private val camCb = object : android.hardware.camera2.CameraManager.AvailabilityCallback() {
@@ -259,6 +260,8 @@ class SystemWatcher(private val ctx: Context, private val o: IslandOverlay) {
 
     private fun showRinger() {
         if (SystemClock.elapsedRealtime() - lastRecChange < 4000L || rawRec) return
+        // Jangan Ganggu baru berubah: popup fokus sudah menyebut mode deringnya
+        if (SystemClock.elapsedRealtime() - lastFocus < 2500L) return
         val (variant, title, glyph, color) = when (am.ringerMode) {
             AudioManager.RINGER_MODE_SILENT -> Quad("2", "Senyap", "🔕", C_RED)
             AudioManager.RINGER_MODE_VIBRATE -> Quad("1", "Getar", "📳", C_ORANGE)
@@ -362,15 +365,25 @@ class SystemWatcher(private val ctx: Context, private val o: IslandOverlay) {
         val on = f > android.app.NotificationManager.INTERRUPTION_FILTER_ALL
         lastFilter = f
         if (on == wasOn || !Prefs.feature(ctx, Prefs.F_FOCUS)) return
-        // senyap dari island kadang ikut menyalakan Jangan Ganggu: cukup tampilkan satu popup
-        if (SystemClock.elapsedRealtime() - lastRinger < 2500L) return
+        // Jangan Ganggu dan mode dering sering berubah bersamaan: tampilkan satu popup saja (fokus)
+        lastFocus = SystemClock.elapsedRealtime()
+        main.removeCallbacks(ringerTask)
         Island.log("Jangan Ganggu → " + if (on) "nyala" else "mati")
+        main.postDelayed({ showFocus(on) }, 350L)
+    }
+
+    private fun showFocus(on: Boolean) {
+        val ring = when (am.ringerMode) {
+            AudioManager.RINGER_MODE_SILENT -> " · senyap"
+            AudioManager.RINGER_MODE_VIBRATE -> " · getar"
+            else -> ""
+        }
         o.onSystem(
             IslandContent(
                 kind = Kind.DEVICE,
                 icon = null,
                 title = "Jangan Ganggu",
-                text = if (on) "Nyala" else "Mati",
+                text = (if (on) "Nyala" else "Mati") + ring,
                 key = "focus-$on-" + SystemClock.uptimeMillis(),
                 glyph = "🌙",
                 accent = if (on) C_PURPLE else C_GRAY,
