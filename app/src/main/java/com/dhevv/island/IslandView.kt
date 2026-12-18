@@ -16,6 +16,7 @@ import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
+import android.os.Build
 import android.os.SystemClock
 import android.text.Layout
 import android.text.StaticLayout
@@ -34,6 +35,11 @@ import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
+import kotlin.math.acos
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.tanh
 
 enum class Mode { IDLE, COMPACT, EXPANDED }
 
@@ -70,6 +76,12 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
         fun onPanelSeek(fraction: Float)
         fun doubleTapEnabled(): Boolean
         fun onIslandDoubleTap()
+
+        /** Bulatan aktivitas kedua diketuk. */
+        fun onSecondaryTap() {}
+
+        /** Island digeser ke kiri (-1) / kanan (1) saat ada 2 aktivitas: tukar aktivitas utama. */
+        fun onIslandSwap(dir: Int) {}
     }
 
     var mode = Mode.IDLE
@@ -130,7 +142,7 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
     private var wiggleAt = 0L
     private val ringerW: Float get() = pillW + dp(190f)
 
-    val smallW: Int get() = (pillW + dp(156f) + dp(24f)).toInt()
+    val smallW: Int get() = (pillW + dp(156f) + dp(24f) + dp(96f)).toInt()
     val smallH: Int get() = (compactH + dp(24f)).toInt()
     val bigW: Int
         get() {
@@ -326,6 +338,38 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
         }
     }
 
+    // ---- detail ala iOS
+    private val islandPath = Path()
+    private val pathB = Path()
+    private val rectB = RectF()
+
+    // aktivitas kedua: bulatan terpisah di kanan yang membelah / menyatu seperti cairan
+    private var secC: IslandContent? = null
+    private var secWanted = false
+    private val secS = Spring(0f, 150f, 13.5f, 0.002f)
+    private val secRect = RectF()
+    private val gooPath = Path()
+    private var downOnSec = false
+
+    // tarik melar & geser (karet)
+    private var dragging = false
+    private val dragY = Spring(0f, 360f, 16f, 0.3f)
+    private val dragX = Spring(0f, 360f, 16f, 0.3f)
+
+    // titik privasi (hijau kamera / oranye mikrofon)
+    private val privS = Spring(0f, 420f, 22f, 0.002f)
+    private var privColor = Color.rgb(52, 199, 89)
+    private val privPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+    // isi compact berganti dengan blur
+    private var cmpOld: IslandContent? = null
+    private val swapS = Spring(1f, 260f, 30f, 0.002f)
+
+    // lapisan blur (RenderNode, Android 12+)
+    private val blurNodes = arrayOfNulls<Any>(4)
+    var blurFx = true
+    private var dragFx = true
+
     private val releaseMomentary = Runnable {
         for (i in 0 until 5) if (momentary[i]) {
             momentary[i] = false
@@ -469,6 +513,8 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
         themeShimmer = Prefs.feature(c, Prefs.THEME_SHIMMER)
         themeAlbum = Prefs.feature(c, Prefs.THEME_ALBUM)
         chargeFx = Prefs.feature(c, Prefs.F_CHARGE_FX)
+        blurFx = Prefs.feature(c, Prefs.F_BLURFX)
+        dragFx = Prefs.feature(c, Prefs.F_DRAG)
         compactH = max(pillH + dp(6f), dp(36f))
 
         val sw = if (screenW > 0f) screenW else resources.displayMetrics.widthPixels.toFloat()
@@ -515,6 +561,13 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
     }
 
     fun show(newMode: Mode, c: IslandContent?) {
+        val prevMode = mode
+        val prevCmp = cmpC
+        if (newMode == Mode.COMPACT && prevMode == Mode.COMPACT && c != null && prevCmp != null && prevCmp.key != c.key && cS.value > 0.5f) {
+            cmpOld = prevCmp
+            swapS.snap(0f)
+            swapS.target = 1f
+        }
         mode = newMode
         if (c != null) {
             when (newMode) {
@@ -638,6 +691,7 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
         cS.target = if (mode == Mode.COMPACT) 1f else 0f
         vS.target = if ((mode == Mode.IDLE && !showIdle) || hiddenNow()) 0f else 1f
         tS.target = if (mode == Mode.EXPANDED && (expPending ?: expC)?.kind == Kind.PANEL) 1f else 0f
+        secS.target = if (secWanted && mode == Mode.COMPACT && !hiddenNow()) 1f else 0f
         if (!statActive) {
             statActive = true
             statFrames = 0
@@ -673,6 +727,7 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
         if (!springsSettled()) return true
         if (wiggling()) return true
         if (shimmering()) return true
+        if (!secS.isSettled || !privS.isSettled || !swapS.isSettled || (!dragging && (!dragX.isSettled || !dragY.isSettled))) return true
         if (!mascS.isSettled || !blinkS.isSettled || !lookS.isSettled || !happyS.isSettled || !wowS.isSettled || !sleepS.isSettled) return true
         if (mode == Mode.EXPANDED && expC?.kind == Kind.PANEL) {
             for (i in 0 until 5) if (!btnS[i].isSettled || !popS[i].isSettled) return true
@@ -720,6 +775,15 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
         pY.step(dt)
         pageS.step(dt)
         tS.step(dt)
+        secS.step(dt)
+        if (!secWanted && secS.isSettled && secS.value < 0.02f) secC = null
+        if (!dragging) {
+            dragX.step(dt)
+            dragY.step(dt)
+        }
+        privS.step(dt)
+        swapS.step(dt)
+        if (swapS.isSettled && swapS.value > 0.98f) cmpOld = null
         for (i in 0 until 5) {
             btnS[i].step(dt)
             popS[i].step(dt)
@@ -862,13 +926,16 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
 
     override fun onDraw(canvas: Canvas) {
         val vis = vS.value.coerceIn(0f, 1f)
-        val w = max(wS.value, 0f)
-        val h = max(hS.value, 0f)
+        // jelly: saat melebar cepat ke bawah island sedikit menyempit lalu memantul (squash & stretch)
+        val jv = (hS.velocity / dp(2600f)).coerceIn(-1f, 1f)
+        val st = dragY.value
+        val w = max(wS.value, 0f) * (1f - 0.035f * jv) + st * 0.35f
+        val h = max(hS.value, 0f) + st * 0.55f
         if (handoff || vis < 0.01f || w < 1f || h < 1f) {
             islandRect.setEmpty()
             return
         }
-        val cx = width / 2f
+        val cx = width / 2f + dragX.value
         val left = cx - w / 2f
         islandRect.set(left, 0f, left + w, h)
         val tsv = tS.value.coerceIn(0f, 1f)
@@ -885,18 +952,30 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
         drawHalo(canvas, left, 0f, w, h, r, vis)
         setA(bg, Color.BLACK, vis)
         setA(stroke, STROKE, vis)
-        canvas.drawRoundRect(islandRect, r, r, bg)
-        canvas.drawRoundRect(islandRect, r, r, stroke)
+        Squircle.build(islandPath, islandRect, r)
+        drawSecondary(canvas, left, w, h, vis)
+        canvas.drawPath(islandPath, bg)
+        canvas.drawPath(islandPath, stroke)
         if (themeOn) drawThemeBorder(canvas, cx, w, h, r, vis)
         if (shimmering()) drawShimmer(canvas, w, r, vis)
+        drawPrivacy(canvas, left, w, h, vis)
         canvas.clipRect(islandRect)
 
         val cc = cmpC
         if (cc != null) {
             val cw = compactWFor(cc)
             val gate = smooth(cw * 0.62f, cw * 0.96f, w)
-            val a = cS.value.coerceIn(0f, 1f) * gate * vis
-            if (a > 0.01f) drawCompact(canvas, cc, left, w, h, a)
+            val base = cS.value.coerceIn(0f, 1f) * gate
+            val sw = swapS.value.coerceIn(0f, 1f)
+            val old = cmpOld
+            if (old != null && sw < 0.99f) {
+                // isi lama makin buram & memudar, isi baru muncul dari buram
+                val ao = base * (1f - sw) * vis
+                if (ao > 0.01f) blurred(0, canvas, dp(9f) * sw) { drawCompact(it, old, left, w, h, ao) }
+            }
+            val k = base * (if (old != null) sw else 1f)
+            val a = k * vis
+            if (a > 0.01f) blurred(1, canvas, dp(9f) * (1f - k)) { drawCompact(it, cc, left, w, h, a) }
         }
 
         val ec = expC
@@ -907,8 +986,7 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
                 aS.value.coerceIn(0f, 1f) * vis
             if (a > 0.01f && ec.kind == Kind.CHARGING && chargeFx) {
                 canvas.save()
-                wavePath.reset()
-                wavePath.addRoundRect(islandRect, r, r, Path.Direction.CW)
+                Squircle.build(wavePath, islandRect, r)
                 canvas.clipPath(wavePath)
                 drawWave(canvas, left, left + w, h, ec.progress, a)
                 canvas.restore()
@@ -919,7 +997,9 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
                 canvas.save()
                 canvas.translate(0f, -dp(6f) * (1f - min(pc, 1f)))
                 canvas.scale(s, s, cx, 0f)
-                drawExpanded(canvas, ec, cx, a)
+                // isi terbuka muncul dari buram jadi tajam (dan sebaliknya saat menutup / berganti)
+                val k = a / max(vis, 0.01f)
+                blurred(2, canvas, dp(12f) * (1f - k)) { drawExpanded(it, ec, cx, a) }
                 canvas.restore()
             }
         }
@@ -968,14 +1048,15 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
             glowPaint.shader = null
             glowPaint.color = if (themeStyle == 1 && c != null) accentOf(c) else Color.WHITE
         }
-        rect2.set(islandRect)
         glowPaint.strokeWidth = dp(5f)
         glowPaint.alpha = (255 * 0.14f * k).toInt()
-        canvas.drawRoundRect(rect2, r, r, glowPaint)
+        canvas.drawPath(islandPath, glowPaint)
         glowPaint.strokeWidth = dp(1.6f)
         glowPaint.alpha = (255 * 0.8f * k).toInt()
+        rect2.set(islandRect)
         rect2.inset(dp(0.8f), dp(0.8f))
-        canvas.drawRoundRect(rect2, r, r, glowPaint)
+        Squircle.build(pathB, rect2, max(r - dp(0.8f), 0f))
+        canvas.drawPath(pathB, glowPaint)
     }
 
     /** Kilau: pita cahaya menyapu pinggiran island sekali saat ada isi baru. */
@@ -994,7 +1075,8 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
         shimmerPaint.alpha = (255 * vis * (1f - t * 0.3f)).toInt()
         rect2.set(islandRect)
         rect2.inset(dp(1.1f), dp(1.1f))
-        canvas.drawRoundRect(rect2, r, r, shimmerPaint)
+        Squircle.build(pathB, rect2, max(r - dp(1.1f), 0f))
+        canvas.drawPath(pathB, shimmerPaint)
     }
 
     /** Gelombang hijau yang naik sesuai persen baterai (animasi charging). */
@@ -1081,6 +1163,7 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
         when (c.kind) {
             Kind.MEDIA -> drawMedia(canvas, c, l0, r0, pad + isz, a)
             Kind.CHARGING, Kind.BATTERY -> drawBar(canvas, r0 - pad - dp(80f), r0 - pad, pad + isz / 2f - dp(4f), dp(8f), c.progress, c.accent, a)
+            Kind.DEVICE -> if (c.progress >= 0f) drawRing(canvas, r0 - pad - dp(17f), pad + isz / 2f, dp(15f), c.progress, c.accent, a)
             Kind.PROGRESS -> drawBar(canvas, l0 + pad, r0 - pad, pad + isz + dp(12f), dp(6f), c.progress, c.accent, a)
             Kind.LIVE -> if (c.progress >= 0f) drawBar(canvas, l0 + pad, r0 - pad, pad + isz + dp(30f), dp(6f), c.progress, c.accent, a)
             Kind.TIMER, Kind.CALL -> if (c.chronoBase > 0L) {
@@ -1613,6 +1696,168 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
 
     /** Faktor kecepatan animasi dari pengaturan. */
     fun speedFactor(): Float = speed
+
+    // =====================================================================================
+    //  Detail ala iOS: aktivitas kedua, titik privasi, blur isi
+    // =====================================================================================
+
+    /** Aktivitas kedua (null = tidak ada). Tampil sebagai bulatan kecil di kanan island. */
+    fun setSecondary(c: IslandContent?) {
+        if (c != null) {
+            if (secC?.key != c.key) prepare(c)
+            secC = c
+        }
+        secWanted = c != null
+        secS.target = if (secWanted && mode == Mode.COMPACT && !hiddenNow()) 1f else 0f
+        notifiedSettled = false
+        kick()
+    }
+
+    /** Lebar tambahan (satu sisi) yang dipakai bulatan aktivitas kedua. */
+    fun secondaryExtra(): Float = dp(7f) + compactH
+
+    /** Titik privasi: hijau saat kamera dipakai, oranye saat mikrofon dipakai. */
+    fun setPrivacy(cam: Boolean, mic: Boolean) {
+        if (cam || mic) privColor = if (cam) Color.rgb(52, 199, 89) else Color.rgb(255, 149, 0)
+        privS.target = if (cam || mic) 1f else 0f
+        notifiedSettled = false
+        kick()
+    }
+
+    private fun drawSecondary(canvas: Canvas, left: Float, w: Float, h: Float, vis: Float) {
+        val sc = secC ?: return
+        val s = secS.value
+        if (s < 0.01f) {
+            secRect.setEmpty()
+            return
+        }
+        val ch = compactH
+        val sc1 = s.coerceIn(0f, 1f)
+        val r1 = min(h, ch) / 2f
+        val c1x = left + w - r1
+        val c1y = r1
+        val r2 = ch / 2f * (0.42f + 0.58f * sc1)
+        val c2x = (left + w - ch / 2f) + (dp(7f) + ch) * s
+        val c2y = ch / 2f
+        // jembatan cairan antara island & bulatan (metaball)
+        if (metaball(gooPath, c1x, c1y, r1, c2x, c2y, r2)) canvas.drawPath(gooPath, bg)
+        canvas.drawCircle(c2x, c2y, r2, bg)
+        if (sc1 > 0.9f) {
+            val sa = stroke.alpha
+            stroke.alpha = (sa * (sc1 - 0.9f) * 10f).toInt()
+            canvas.drawCircle(c2x, c2y, r2, stroke)
+            stroke.alpha = sa
+        }
+        val ca = smooth(0.6f, 1f, s) * vis
+        if (ca > 0.01f) {
+            val sz = r2 * 1.25f
+            blurred(3, canvas, dp(6f) * (1f - smooth(0.6f, 1f, s))) {
+                drawIcon(it, sc, false, c2x - sz / 2f, c2y - sz / 2f, sz, ca)
+            }
+        }
+        secRect.set(c2x - r2 - dp(6f), 0f, c2x + r2 + dp(6f), ch + dp(6f))
+    }
+
+    private fun drawPrivacy(canvas: Canvas, left: Float, w: Float, h: Float, vis: Float) {
+        val p = privS.value
+        if (p < 0.01f) return
+        val ch = compactH
+        val shown = 1f - smooth(ch * 1.25f, ch * 1.9f, h) // disembunyikan saat island terbuka besar
+        val a = p.coerceIn(0f, 1f) * shown * vis
+        if (a < 0.01f) return
+        val inside = cmpC == null && secC == null && h < ch * 1.2f
+        val x = if (inside) {
+            left + w - h / 2f
+        } else {
+            left + w + dp(10f) + (if (secC != null) secS.value.coerceIn(0f, 1f) * secondaryExtra() else 0f)
+        }
+        val y = min(h, ch) / 2f
+        val rr = dp(3.3f) * p.coerceIn(0f, 1.25f)
+        setA(privPaint, privColor, a * 0.28f)
+        canvas.drawCircle(x, y, rr * 2.1f, privPaint)
+        setA(privPaint, privColor, a)
+        canvas.drawCircle(x, y, rr, privPaint)
+    }
+
+    /**
+     * Bentuk "tetesan" yang menyambung dua lingkaran (metaball), dari tulisan Hiroyuki Sato.
+     * false kalau lingkarannya sudah terlalu jauh / saling menutupi.
+     */
+    private fun metaball(p: Path, x1: Float, y1: Float, r1: Float, x2: Float, y2: Float, r2: Float): Boolean {
+        val v = 0.5f
+        val handle = 2.4f
+        val d = hypot(x2 - x1, y2 - y1)
+        if (r1 <= 0f || r2 <= 0f || d > r1 + r2 * 2.5f || d <= abs(r1 - r2)) return false
+        val pi = Math.PI.toFloat()
+        val u1 = if (d < r1 + r2) acos(((r1 * r1 + d * d - r2 * r2) / (2f * r1 * d)).coerceIn(-1f, 1f)) else 0f
+        val u2 = if (d < r1 + r2) acos(((r2 * r2 + d * d - r1 * r1) / (2f * r2 * d)).coerceIn(-1f, 1f)) else 0f
+        val ab = atan2(y2 - y1, x2 - x1)
+        val spread = acos(((r1 - r2) / d).coerceIn(-1f, 1f))
+        val a1 = ab + u1 + (spread - u1) * v
+        val a2 = ab - u1 - (spread - u1) * v
+        val a3 = ab + pi - u2 - (pi - u2 - spread) * v
+        val a4 = ab - pi + u2 + (pi - u2 - spread) * v
+        val p1x = x1 + r1 * cos(a1); val p1y = y1 + r1 * sin(a1)
+        val p2x = x1 + r1 * cos(a2); val p2y = y1 + r1 * sin(a2)
+        val p3x = x2 + r2 * cos(a3); val p3y = y2 + r2 * sin(a3)
+        val p4x = x2 + r2 * cos(a4); val p4y = y2 + r2 * sin(a4)
+        val total = r1 + r2
+        val d2 = min(v * handle, hypot(p3x - p1x, p3y - p1y) / total) * min(1f, d * 2f / total)
+        val h1 = r1 * d2
+        val h2 = r2 * d2
+        p.reset()
+        p.moveTo(p1x, p1y)
+        p.cubicTo(
+            p1x + h1 * cos(a1 - pi / 2f), p1y + h1 * sin(a1 - pi / 2f),
+            p3x + h2 * cos(a3 + pi / 2f), p3y + h2 * sin(a3 + pi / 2f),
+            p3x, p3y,
+        )
+        p.lineTo(p4x, p4y)
+        p.cubicTo(
+            p4x + h2 * cos(a4 - pi / 2f), p4y + h2 * sin(a4 - pi / 2f),
+            p2x + h1 * cos(a2 + pi / 2f), p2y + h1 * sin(a2 + pi / 2f),
+            p2x, p2y,
+        )
+        p.close()
+        return true
+    }
+
+    /** Gambar lewat lapisan yang diburamkan (Android 12+). Tanpa dukungan: gambar biasa. */
+    private fun blurred(slot: Int, canvas: Canvas, radius: Float, draw: (Canvas) -> Unit) {
+        if (!blurFx || radius < 0.6f || Build.VERSION.SDK_INT < 31 || !canvas.isHardwareAccelerated || width <= 0 || height <= 0) {
+            draw(canvas)
+            return
+        }
+        blurredApi31(slot, canvas, radius, draw)
+    }
+
+    @android.annotation.TargetApi(31)
+    private fun blurredApi31(slot: Int, canvas: Canvas, radius: Float, draw: (Canvas) -> Unit) {
+        val node = (blurNodes[slot] as? android.graphics.RenderNode)
+            ?: android.graphics.RenderNode("islandBlur$slot").also { blurNodes[slot] = it }
+        node.setPosition(0, 0, width, height)
+        val rc = node.beginRecording(width, height)
+        try {
+            draw(rc)
+        } finally {
+            node.endRecording()
+        }
+        node.setRenderEffect(android.graphics.RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.DECAL))
+        canvas.drawRenderNode(node)
+    }
+
+    /** Cincin persen (baterai earphone), seperti cincin baterai AirPods di iPhone. */
+    private fun drawRing(canvas: Canvas, cx: Float, cy: Float, r: Float, p: Float, color: Int, a: Float) {
+        privPaint.style = Paint.Style.STROKE
+        privPaint.strokeWidth = dp(3.5f)
+        privPaint.strokeCap = Paint.Cap.ROUND
+        setA(privPaint, Color.rgb(58, 58, 62), a)
+        canvas.drawCircle(cx, cy, r, privPaint)
+        setA(privPaint, color, a)
+        rectB.set(cx - r, cy - r, cx + r, cy + r)
+        canvas.drawArc(rectB, -90f, 360f * p.coerceIn(0f, 1f), false, privPaint)
+        privPaint.style = Paint.Style.FILL
+    }
 
     /** Nyalakan / matikan maskot mata di pill. */
     fun setMascot(on: Boolean, animate: Boolean = true) {
@@ -2230,6 +2475,11 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
                 downY = y
                 touchRect.set(islandRect)
                 touchRect.inset(-dp(8f), -dp(8f))
+                downOnSec = secC != null && secS.value > 0.8f && !secRect.isEmpty && secRect.contains(x, y)
+                if (downOnSec) {
+                    cb.onIslandHaptic(false)
+                    return true
+                }
                 downOnIsland = !islandRect.isEmpty && touchRect.contains(x, y)
                 longFired = false
                 removeCallbacks(longPress)
@@ -2243,9 +2493,20 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
                 return downOnIsland
             }
             MotionEvent.ACTION_MOVE -> {
-                if (abs(x - downX) > slop || abs(y - downY) > slop) {
+                if (downOnSec) return true
+                val mdx = x - downX
+                val mdy = y - downY
+                if (abs(mdx) > slop || abs(mdy) > slop) {
                     removeCallbacks(longPress)
                     removeCallbacks(pressFx)
+                    // island ikut tertarik seperti karet (kecuali saat panel, yang geser halaman)
+                    if (dragFx && downOnIsland && !longFired && !(mode == Mode.EXPANDED && expC?.kind == Kind.PANEL)) {
+                        dragging = true
+                        val dy = if (mdy > 0f) dp(46f) * (1f - exp(-mdy / dp(110f))) else -dp(10f) * (1f - exp(mdy / dp(70f)))
+                        dragY.snap(dy)
+                        dragX.snap(dp(22f) * tanh(mdx / dp(90f)))
+                        invalidate()
+                    }
                 }
                 return downOnIsland
             }
@@ -2254,7 +2515,12 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
                 removeCallbacks(pressFx)
                 pX.target = 1f
                 pY.target = 1f
-                kick()
+                releaseDrag()
+                if (downOnSec) {
+                    downOnSec = false
+                    if (abs(x - downX) < slop * 2 && abs(y - downY) < slop * 2) cb.onSecondaryTap()
+                    return true
+                }
                 if (!downOnIsland) return false
                 downOnIsland = false
                 if (longFired) return true
@@ -2269,9 +2535,18 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
                     cb.onIslandInteract()
                     return true
                 }
-                if (ddy < -dp(18f) && abs(ddy) > abs(ddx)) {
+                if (abs(ddx) > dp(44f) && abs(ddx) > abs(ddy) * 1.2f) {
+                    // geser ke samping: tukar aktivitas (kalau ada 2) atau singkirkan isi yang sedang terbuka
+                    if (mode == Mode.COMPACT && secC != null && secS.value > 0.5f) {
+                        cb.onIslandHaptic(false)
+                        cb.onIslandSwap(if (ddx < 0f) -1 else 1)
+                    } else if (mode == Mode.EXPANDED) {
+                        cb.onIslandSwipeUp()
+                    }
+                } else if (ddy < -dp(18f) && abs(ddy) > abs(ddx)) {
                     cb.onIslandSwipeUp()
-                } else if (ddy > dp(18f) && abs(ddy) > abs(ddx) && mode == Mode.COMPACT) {
+                } else if (ddy > dp(18f) && abs(ddy) > abs(ddx) && (mode == Mode.COMPACT || mode == Mode.IDLE)) {
+                    cb.onIslandHaptic(false)
                     cb.onIslandTap() // tarik ke bawah = buka
                 } else if (abs(ddx) < slop && abs(ddy) < slop) {
                     handleTap(x, y)
@@ -2283,12 +2558,26 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
                 removeCallbacks(pressFx)
                 pX.target = 1f
                 pY.target = 1f
-                kick()
+                releaseDrag()
                 downOnIsland = false
+                downOnSec = false
                 return true
             }
         }
         return downOnIsland
+    }
+
+    /** Lepas tarikan: island memantul kembali ke bentuknya seperti karet. */
+    private fun releaseDrag() {
+        if (dragging) {
+            dragging = false
+            dragX.target = 0f
+            dragY.target = 0f
+            dragX.velocity = 0f
+            dragY.velocity = 0f
+            notifiedSettled = false
+        }
+        kick()
     }
 
     private fun handleTap(x: Float, y: Float) {

@@ -23,6 +23,24 @@ import android.os.SystemClock
  */
 class SystemWatcher(private val ctx: Context, private val o: IslandOverlay) {
 
+    // ---- privasi: kamera & mikrofon sedang dipakai aplikasi
+    private val camBusy = HashSet<String>()
+    private var micBusy = false
+    private var lastRinger = 0L
+    private var lastFilter = -1
+    private val btSeen = HashMap<String, Long>()
+    private val camCb = object : android.hardware.camera2.CameraManager.AvailabilityCallback() {
+        override fun onCameraUnavailable(cameraId: String) {
+            camBusy.add(cameraId)
+            pushPrivacy()
+        }
+
+        override fun onCameraAvailable(cameraId: String) {
+            camBusy.remove(cameraId)
+            pushPrivacy()
+        }
+    }
+
     private val main = Handler(Looper.getMainLooper())
     private val am = ctx.getSystemService(AudioManager::class.java)
     private var started = 0L
@@ -52,6 +70,7 @@ class SystemWatcher(private val ctx: Context, private val o: IslandOverlay) {
                 Intent.ACTION_POWER_CONNECTED -> onPower()
                 Intent.ACTION_BATTERY_CHANGED -> onBattery(i, isInitialStickyBroadcast)
                 AudioManager.RINGER_MODE_CHANGED_ACTION -> if (!isInitialStickyBroadcast) onRinger()
+                android.app.NotificationManager.ACTION_INTERRUPTION_FILTER_CHANGED -> onFocus()
             }
         }
     }
@@ -72,11 +91,27 @@ class SystemWatcher(private val ctx: Context, private val o: IslandOverlay) {
             addAction(Intent.ACTION_POWER_CONNECTED)
             addAction(Intent.ACTION_BATTERY_CHANGED)
             addAction(AudioManager.RINGER_MODE_CHANGED_ACTION)
+            addAction(android.app.NotificationManager.ACTION_INTERRUPTION_FILTER_CHANGED)
         }
         if (Build.VERSION.SDK_INT >= 33) {
             ctx.registerReceiver(receiver, f, Context.RECEIVER_NOT_EXPORTED)
         } else {
             ctx.registerReceiver(receiver, f)
+        }
+        lastFilter = try {
+            ctx.getSystemService(android.app.NotificationManager::class.java).currentInterruptionFilter
+        } catch (_: Exception) {
+            -1
+        }
+        try {
+            ctx.getSystemService(android.hardware.camera2.CameraManager::class.java).registerAvailabilityCallback(camCb, main)
+        } catch (_: Exception) {
+        }
+        // baterai earphone Bluetooth: siaran dari aplikasi Bluetooth sistem (butuh izin perangkat sekitar)
+        try {
+            val bf = IntentFilter(ACTION_BT_BATTERY)
+            if (Build.VERSION.SDK_INT >= 33) ctx.registerReceiver(btReceiver, bf, Context.RECEIVER_EXPORTED) else ctx.registerReceiver(btReceiver, bf)
+        } catch (_: Exception) {
         }
         try {
             am.registerAudioDeviceCallback(deviceCb, main)
@@ -100,6 +135,14 @@ class SystemWatcher(private val ctx: Context, private val o: IslandOverlay) {
         }
         try {
             am.unregisterAudioRecordingCallback(recCb)
+        } catch (_: Exception) {
+        }
+        try {
+            ctx.getSystemService(android.hardware.camera2.CameraManager::class.java).unregisterAvailabilityCallback(camCb)
+        } catch (_: Exception) {
+        }
+        try {
+            ctx.unregisterReceiver(btReceiver)
         } catch (_: Exception) {
         }
         main.removeCallbacks(recConfirm)
@@ -173,6 +216,11 @@ class SystemWatcher(private val ctx: Context, private val o: IslandOverlay) {
     }
 
     private fun onRecordings(list: List<AudioRecordingConfiguration>, initial: Boolean) {
+        val anyMic = list.any { Build.VERSION.SDK_INT < 29 || !it.isClientSilenced }
+        if (anyMic != micBusy) {
+            micBusy = anyMic
+            pushPrivacy()
+        }
         val active = list.any { userRecording(it) }
         if (active == rawRec) return
         rawRec = active
@@ -201,6 +249,7 @@ class SystemWatcher(private val ctx: Context, private val o: IslandOverlay) {
 
     /** Ditunda sebentar: kalau ternyata dipicu aplikasi perekam, pop-up dering tidak ditampilkan. */
     private fun onRinger() {
+        lastRinger = SystemClock.elapsedRealtime()
         if (!Prefs.feature(ctx, Prefs.F_RINGER)) return
         main.removeCallbacks(ringerTask)
         if (SystemClock.elapsedRealtime() - lastRecChange < 4000L) return
@@ -266,8 +315,107 @@ class SystemWatcher(private val ctx: Context, private val o: IslandOverlay) {
                     accent = if (added) C_BLUE else C_GRAY,
                 )
             )
+            if (added && Build.VERSION.SDK_INT >= 28 && d.address.isNotEmpty()) {
+                val addr = d.address
+                btSeen[addr] = now
+                main.postDelayed({ queryBtBattery(addr, name) }, 2200L)
+            }
             break
         }
+    }
+
+    // ------------------------------------------------------------------ privasi
+
+    private fun pushPrivacy() {
+        if (!Prefs.feature(ctx, Prefs.F_PRIVACY)) {
+            o.onPrivacy(false, false)
+            return
+        }
+        o.onPrivacy(camBusy.isNotEmpty(), micBusy)
+    }
+
+    // ------------------------------------------------------------------ mode fokus (Jangan Ganggu)
+
+    private fun onFocus() {
+        val nm = ctx.getSystemService(android.app.NotificationManager::class.java)
+        val f = nm.currentInterruptionFilter
+        val wasOn = lastFilter > android.app.NotificationManager.INTERRUPTION_FILTER_ALL
+        val on = f > android.app.NotificationManager.INTERRUPTION_FILTER_ALL
+        lastFilter = f
+        if (on == wasOn || !Prefs.feature(ctx, Prefs.F_FOCUS)) return
+        // senyap dari island kadang ikut menyalakan Jangan Ganggu: cukup tampilkan satu popup
+        if (SystemClock.elapsedRealtime() - lastRinger < 2500L) return
+        Island.log("Jangan Ganggu → " + if (on) "nyala" else "mati")
+        o.onSystem(
+            IslandContent(
+                kind = Kind.DEVICE,
+                icon = null,
+                title = "Jangan Ganggu",
+                text = if (on) "Nyala" else "Mati",
+                key = "focus-$on-" + SystemClock.uptimeMillis(),
+                glyph = "🌙",
+                accent = if (on) C_PURPLE else C_GRAY,
+            ),
+            2600L,
+        )
+    }
+
+    // ------------------------------------------------------------------ baterai earphone
+
+    private fun btAllowed(): Boolean = Prefs.feature(ctx, Prefs.F_EARBATT) &&
+        (Build.VERSION.SDK_INT < 31 || ctx.checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT) == android.content.pm.PackageManager.PERMISSION_GRANTED)
+
+    private val btReceiver = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) {
+            if (!btAllowed()) return
+            val level = i.getIntExtra(EXTRA_BT_LEVEL, -1)
+            if (level < 0) return
+            @Suppress("DEPRECATION")
+            val dev = i.getParcelableExtra<android.bluetooth.BluetoothDevice>(android.bluetooth.BluetoothDevice.EXTRA_DEVICE) ?: return
+            val addr = dev.address ?: return
+            val seen = btSeen[addr] ?: return
+            // tampilkan sekali tak lama setelah tersambung (info baterai biasanya datang beberapa detik kemudian)
+            if (SystemClock.elapsedRealtime() - seen > 60_000L) return
+            btSeen.remove(addr)
+            val name = try { dev.name } catch (_: SecurityException) { null } ?: "Earphone"
+            showBtBattery(name, level)
+        }
+    }
+
+    private fun queryBtBattery(addr: String, name: String) {
+        if (!btAllowed() || !btSeen.containsKey(addr)) return
+        try {
+            val bm = ctx.getSystemService(android.bluetooth.BluetoothManager::class.java)
+            val dev = bm.adapter?.getRemoteDevice(addr) ?: return
+            val lvl = android.bluetooth.BluetoothDevice::class.java.getMethod("getBatteryLevel").invoke(dev) as? Int ?: -1
+            if (lvl in 0..100) {
+                btSeen.remove(addr)
+                showBtBattery(name, lvl)
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun showBtBattery(name: String, level: Int) {
+        Island.log("Baterai $name: $level%")
+        o.onSystem(
+            IslandContent(
+                kind = Kind.DEVICE,
+                icon = null,
+                title = name,
+                text = "Baterai $level%",
+                key = "earbatt-$name-$level",
+                glyph = "🎧",
+                accent = if (level <= 20) C_RED else C_GREEN,
+                progress = level / 100f,
+            ),
+            3200L,
+        )
+    }
+
+    companion object {
+        private const val ACTION_BT_BATTERY = "android.bluetooth.device.action.BATTERY_LEVEL_CHANGED"
+        private const val EXTRA_BT_LEVEL = "android.bluetooth.device.extra.BATTERY_LEVEL"
     }
 
     private data class Quad(val a: String, val b: String, val c: String, val d: Int)

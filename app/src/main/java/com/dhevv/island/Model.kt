@@ -26,6 +26,7 @@ val C_BLUE = Color.argb(255, 10, 132, 255)
 val C_RED = Color.argb(255, 255, 69, 58)
 val C_GRAY = Color.argb(255, 180, 180, 188)
 val C_TEAL = Color.argb(255, 64, 200, 224)
+val C_PURPLE = Color.argb(255, 94, 92, 230)
 
 class IslandAction(val label: String, val perform: () -> Unit)
 

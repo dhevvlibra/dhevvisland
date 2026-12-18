@@ -477,6 +477,53 @@ class MainActivity : Activity() {
                 "Saat perangkat audio tersambung atau terputus, island menampilkan namanya, misalnya \"Galaxy Buds2 · Terhubung\". " +
                     "Berlaku untuk Bluetooth, kabel, dan USB.",
                 Prefs.F_DEVICE, null,
+                extras = { box ->
+                    val sw = IosSwitch(this)
+                    sw.setChecked(Prefs.feature(this, Prefs.F_EARBATT) && btGranted(), false)
+                    sw.onChange = { on ->
+                        Prefs.setBool(this, Prefs.F_EARBATT, on)
+                        if (on && !btGranted() && Build.VERSION.SDK_INT >= 31) {
+                            requestPermissions(arrayOf(android.Manifest.permission.BLUETOOTH_CONNECT), REQ_BT)
+                        }
+                    }
+                    box.addView(Ui.row(
+                        this, null, 0, "Baterai earphone",
+                        "Setelah earbuds Bluetooth tersambung, island menampilkan cincin baterainya seperti AirPods di iPhone. " +
+                            "Butuh izin Perangkat di sekitar. Tidak semua earphone mengirim info baterai ke HP.",
+                        sw,
+                    ))
+                },
+            ),
+            Feature(
+                "🟢", Ui.GREEN, "Titik privasi", "Titik hijau saat kamera dipakai, oranye saat mikrofon dipakai.",
+                "Seperti di iPhone: saat ada aplikasi yang memakai kamera, muncul titik hijau kecil di island; saat mikrofon " +
+                    "dipakai, titiknya oranye. Saat island diam titiknya ada di dalam pill, saat ada aktivitas titiknya di " +
+                    "sebelah kanan island. Senter dari island tidak dihitung.",
+                Prefs.F_PRIVACY, null,
+                onToggle = { on -> if (!on) Island.overlay?.onPrivacy(false, false) },
+            ),
+            Feature(
+                "🌙", Ui.PURPLE, "Mode fokus", "Pemberitahuan saat Jangan Ganggu dinyalakan atau dimatikan.",
+                "Saat Jangan Ganggu nyala atau mati (dari Control Center, jadwal, atau aplikasi lain), island melebar sebentar " +
+                    "dengan ikon bulan dan statusnya. Kalau berubahnya bersamaan dengan mode senyap, cukup satu pemberitahuan yang tampil.",
+                Prefs.F_FOCUS, null,
+            ),
+            Feature(
+                "✨", Ui.PINK, "Detail ala iPhone", "Island membelah seperti cairan, tarik melar, dan transisi blur.",
+                "Sentuhan kecil yang bikin island terasa seperti iPhone:\n\n• Sudut continuous: lengkungan sudut menyatu halus dengan sisi lurus.\n" +
+                    "• Pantulan jelly: island sedikit menyempit lalu memantul saat melebar.\n" +
+                    "• Island membelah: kalau ada 2 aktivitas (misalnya musik dan timer), yang kedua jadi bulatan kecil di kanan yang " +
+                    "memisah dan menyatu seperti tetesan air. Ketuk bulatan untuk membukanya, geser island ke kiri/kanan untuk menukar.\n" +
+                    "• Tarik melar: island ikut melar mengikuti jari dan memantul kembali; tarik ke bawah untuk membuka.\n" +
+                    "• Transisi blur: isi island muncul dari buram jadi tajam saat berganti atau melebar.",
+                null, null,
+                extras = { box ->
+                    box.addView(toggleRow("Island membelah", "Aktivitas kedua tampil sebagai bulatan kecil di kanan.", Prefs.F_SPLIT, true, live = true))
+                    box.addView(Ui.divider(this, 16f))
+                    box.addView(toggleRow("Tarik melar & geser", "Island mengikuti jari seperti karet.", Prefs.F_DRAG, true, live = true))
+                    box.addView(Ui.divider(this, 16f))
+                    box.addView(toggleRow("Transisi blur", "Isi muncul dari buram jadi tajam (Android 12 ke atas).", Prefs.F_BLURFX, true, live = true))
+                },
             ),
             Feature(
                 "🔋", Ui.GREEN, "Baterai", "Animasi saat dicas dan peringatan baterai lemah.",
@@ -666,6 +713,9 @@ class MainActivity : Activity() {
         showTab(0)
         h.postDelayed({ previewDemo(what) }, 350L)
     }
+
+    private fun btGranted(): Boolean = Build.VERSION.SDK_INT < 31 ||
+        checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
 
     private fun toggleRow(title: String, desc: String, key: String, def: Boolean, live: Boolean = false): View {
         val sw = IosSwitch(this)
@@ -1124,6 +1174,12 @@ class MainActivity : Activity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_BT) {
+            val ok = grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED
+            if (!ok) toast("Izin Perangkat di sekitar ditolak, baterai earphone tidak bisa dibaca")
+            showTab(tab)
+            return
+        }
         if (requestCode == REQ_CAL) {
             val ok = grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED
             Prefs.setBool(this, Prefs.F_AGENDA, ok)
@@ -1337,6 +1393,7 @@ class MainActivity : Activity() {
 
     companion object {
         private const val REQ_CAL = 2
+        private const val REQ_BT = 3
         const val EXTRA_TAB = "tab"
     }
 }

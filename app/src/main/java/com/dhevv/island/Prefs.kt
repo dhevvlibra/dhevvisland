@@ -32,6 +32,12 @@ object Prefs {
     const val F_NAV = "fNav"
     const val F_LIVE = "fLive"
     const val F_CHARGE_FX = "fChargeFx"
+    const val F_PRIVACY = "fPrivacy"       // titik hijau kamera / oranye mikrofon
+    const val F_FOCUS = "fFocus"           // popup mode Jangan Ganggu nyala / mati
+    const val F_EARBATT = "fEarBatt"       // baterai earphone Bluetooth (butuh izin perangkat sekitar)
+    const val F_DRAG = "fDrag"             // tarik melar & geser
+    const val F_SPLIT = "fSplit"           // bulatan aktivitas kedua
+    const val F_BLURFX = "fBlurFx"         // isi berganti dengan blur
     const val F_AGENDA = "fAgendaOn"       // default MATI (butuh izin kalender)
     const val HIDE_FULLSCREEN = "fHideFull"
     const val HIDE_GAMES = "fHideGames"

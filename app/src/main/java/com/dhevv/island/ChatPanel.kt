@@ -671,6 +671,7 @@ class ChatPanel(private val ctx: Context, private val host: IslandOverlay) {
             strokeWidth = max(1f, d)
         }
         private val rect = RectF()
+        private val shapePath = Path()
         private var opening = false
         private var closing = false
         private var startH = 0f
@@ -727,7 +728,14 @@ class ChatPanel(private val ctx: Context, private val host: IslandOverlay) {
             clipToOutline = true
             outlineProvider = object : ViewOutlineProvider() {
                 override fun getOutline(v: View, o: Outline) {
-                    o.setRoundRect(0, 0, v.width, v.height, rS.value)
+                    if (Build.VERSION.SDK_INT >= 33) {
+                        // potong isi dengan bentuk sudut iOS yang sama dengan island
+                        rect.set(0f, 0f, v.width.toFloat(), v.height.toFloat())
+                        Squircle.build(shapePath, rect, rS.value)
+                        o.setPath(shapePath)
+                    } else {
+                        o.setRoundRect(0, 0, v.width, v.height, rS.value)
+                    }
                 }
             }
             elevation = 14f * d
@@ -797,10 +805,9 @@ class ChatPanel(private val ctx: Context, private val host: IslandOverlay) {
         override fun onDraw(canvas: Canvas) {
             val r = rS.value
             rect.set(0f, 0f, width.toFloat(), height.toFloat())
-            canvas.drawRoundRect(rect, r, r, fill)
-            val i = line.strokeWidth / 2f
-            rect.inset(i, i)
-            canvas.drawRoundRect(rect, r, r, line)
+            Squircle.build(shapePath, rect, r)
+            canvas.drawPath(shapePath, fill)
+            canvas.drawPath(shapePath, line)
         }
 
         private fun smooth(e0: Float, e1: Float, x: Float): Float {

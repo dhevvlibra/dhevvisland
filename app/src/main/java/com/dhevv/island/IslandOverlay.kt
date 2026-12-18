@@ -95,6 +95,7 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
     private val vibrator = ctx.getSystemService(Vibrator::class.java)
     private var torchId: String? = null
     private var torchOn = false
+    private var torchChangedAt = 0L
     private var lastPanel: PanelState? = null
     private var favKeys: List<String>? = null
     private var favCache: List<FavApp> = emptyList()
@@ -112,6 +113,7 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
         override fun onTorchModeChanged(cameraId: String, enabled: Boolean) {
             if (cameraId == torchId) {
                 torchOn = enabled
+                torchChangedAt = SystemClock.elapsedRealtime()
                 refreshPanel()
             }
         }
@@ -320,6 +322,11 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
         // isi live yang sama & sedang tampil compact: cukup ganti isinya tanpa animasi ulang
         if (t == null && old != null && old.key == c.key && view.mode == Mode.COMPACT && top() === c) {
             view.updateCompact(c)
+            return
+        }
+        // aktivitas kedua berubah isi (mis. timer berjalan): cukup perbarui bulatannya
+        if (t == null && old != null && old.key == c.key && view.mode == Mode.COMPACT && top() !== c) {
+            view.setSecondary(second())
             return
         }
         when {
@@ -899,13 +906,31 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
         else -> 0
     }
 
-    private fun top(): IslandContent? {
+    /** Aktivitas yang dipilih lewat geser kiri/kanan (selama tidak ada yang lebih penting). */
+    private var pinned: String? = null
+
+    private fun bestOf(exclude: IslandContent?): IslandContent? {
         var best: IslandContent? = null
         for (c in lives.values) {
+            if (c === exclude) continue
             val b = best
             if (b == null || rank(c) > rank(b) || (rank(c) == rank(b) && c.since > b.since)) best = c
         }
         return best
+    }
+
+    private fun top(): IslandContent? {
+        val best = bestOf(null)
+        val p = pinned?.let { lives[it] }
+        if (p != null && best != null && p !== best && rank(best) < 6) return p
+        return best
+    }
+
+    /** Aktivitas kedua (tampil sebagai bulatan kecil di kanan island). */
+    private fun second(): IslandContent? {
+        if (!Prefs.feature(ctx, Prefs.F_SPLIT)) return null
+        val t = top() ?: return null
+        return bestOf(t)
     }
 
     private fun showTemp(c: IslandContent, ms: Long) {
@@ -928,6 +953,7 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
 
     private fun present(mode: Mode, c: IslandContent?) {
         if (!attached) return
+        view.setSecondary(second())
         updateTouch(mode, c)
         handler.removeCallbacks(unblur)
         handler.removeCallbacks(blurOnTask)
@@ -973,7 +999,8 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
         if (!attached) return
         val hidden = chatOpen || (mode == Mode.IDLE && !view.idleVisible()) || (hiddenState && !(mode == Mode.EXPANDED && c?.kind == Kind.CALL))
         val m = dp(6f)
-        val w = if (hidden) 1 else (view.targetW(mode, c) + m * 2).toInt()
+        val extra = if (mode == Mode.COMPACT && second() != null) view.secondaryExtra() * 2f else 0f
+        val w = if (hidden) 1 else (view.targetW(mode, c) + m * 2 + extra).toInt()
         val h = if (hidden) 1 else (view.targetH(mode, c) + m).toInt()
         val nt = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
         val flags = if (hidden) tlp.flags or nt else tlp.flags and nt.inv()
@@ -1089,6 +1116,26 @@ class IslandOverlay(private val ctx: Context, private val a11y: Boolean) : Islan
     override fun onIslandHaptic(strong: Boolean) = haptic(strong)
 
     override fun onIslandSwipeUp() = collapse()
+
+    override fun onSecondaryTap() {
+        val s = second() ?: return
+        haptic(false)
+        showTemp(s, 6000L)
+    }
+
+    override fun onIslandSwap(dir: Int) {
+        val s = second() ?: return
+        pinned = s.id
+        showRest()
+    }
+
+    /** Titik privasi dari SystemWatcher (kamera / mikrofon sedang dipakai). */
+    fun onPrivacy(cam: Boolean, mic: Boolean) {
+        if (!attached) return
+        // senter island sendiri bisa membuat kamera "sibuk" di sebagian HP
+        val camReal = cam && !torchOn && SystemClock.elapsedRealtime() - torchChangedAt > 1500L
+        view.setPrivacy(camReal, mic)
+    }
 
     override fun onIslandInteract() = extend()
 
