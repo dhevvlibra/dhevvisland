@@ -340,7 +340,7 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
 
     // ---- detail ala iOS
     private val islandPath = Path()
-    private val pathB = Path()
+    private val sqPath = Path()
     private val rectB = RectF()
 
     // aktivitas kedua: bulatan terpisah di kanan yang membelah / menyatu seperti cairan
@@ -1055,8 +1055,8 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
         glowPaint.alpha = (255 * 0.8f * k).toInt()
         rect2.set(islandRect)
         rect2.inset(dp(0.8f), dp(0.8f))
-        Squircle.build(pathB, rect2, max(r - dp(0.8f), 0f))
-        canvas.drawPath(pathB, glowPaint)
+        Squircle.build(sqPath, rect2, max(r - dp(0.8f), 0f))
+        canvas.drawPath(sqPath, glowPaint)
     }
 
     /** Kilau: pita cahaya menyapu pinggiran island sekali saat ada isi baru. */
@@ -1075,8 +1075,8 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
         shimmerPaint.alpha = (255 * vis * (1f - t * 0.3f)).toInt()
         rect2.set(islandRect)
         rect2.inset(dp(1.1f), dp(1.1f))
-        Squircle.build(pathB, rect2, max(r - dp(1.1f), 0f))
-        canvas.drawPath(pathB, shimmerPaint)
+        Squircle.build(sqPath, rect2, max(r - dp(1.1f), 0f))
+        canvas.drawPath(sqPath, shimmerPaint)
     }
 
     /** Gelombang hijau yang naik sesuai persen baterai (animasi charging). */
@@ -1844,19 +1844,6 @@ class IslandView(context: Context, private val cb: Callbacks) : View(context) {
         }
         node.setRenderEffect(android.graphics.RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.DECAL))
         canvas.drawRenderNode(node)
-    }
-
-    /** Cincin persen (baterai earphone), seperti cincin baterai AirPods di iPhone. */
-    private fun drawRing(canvas: Canvas, cx: Float, cy: Float, r: Float, p: Float, color: Int, a: Float) {
-        privPaint.style = Paint.Style.STROKE
-        privPaint.strokeWidth = dp(3.5f)
-        privPaint.strokeCap = Paint.Cap.ROUND
-        setA(privPaint, Color.rgb(58, 58, 62), a)
-        canvas.drawCircle(cx, cy, r, privPaint)
-        setA(privPaint, color, a)
-        rectB.set(cx - r, cy - r, cx + r, cy + r)
-        canvas.drawArc(rectB, -90f, 360f * p.coerceIn(0f, 1f), false, privPaint)
-        privPaint.style = Paint.Style.FILL
     }
 
     /** Nyalakan / matikan maskot mata di pill. */
